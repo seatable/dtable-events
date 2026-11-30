@@ -3,7 +3,8 @@ import os
 import logging
 from threading import Thread, Event
 
-from dtable_events.utils import get_opt_from_conf_or_env, parse_bool, get_python_executable, run, parse_interval
+from dtable_events.utils.command_logging import run_logged_command
+from dtable_events.utils import get_opt_from_conf_or_env, parse_bool, get_python_executable, parse_interval
 from dtable_events.app.config import dtable_web_dir, EMAIL_SENDER_ENABLED, EMAIL_SENDER_INTERVAL
 
 __all__ = [
@@ -64,8 +65,7 @@ class SendSeahubEmailTimer(Thread):
                         manage_py,
                         'send_email_notices',
                     ]
-                    with open(self._logfile, 'a') as fp:
-                        run(cmd, cwd=dtable_web_dir, output=fp)
+                    run_logged_command(cmd, self._logfile, cwd=dtable_web_dir)
                 except Exception as e:
                     logging.exception('error when send email: %s', e)
 
