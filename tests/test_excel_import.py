@@ -19,6 +19,7 @@ are integration-level and are covered by the seafile-test-deploy suite
 """
 
 import ast
+import math
 import re
 import warnings
 from datetime import datetime
@@ -89,6 +90,7 @@ def load_definitions(path, function_names, constant_names, namespace):
 _FUNCS = load_definitions(
     EXCEL_PATH, FUNCTION_NAMES, CONSTANT_NAMES, {
         're': re,
+        'math': math,
         'datetime': datetime,
         'ColumnTypes': ColumnTypes,
         # parse_row / get_dtable_row_data call format_date_in_query; keep it
@@ -122,6 +124,14 @@ class ParseNumberTest(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertIsNone(parse_number(value))
 
+    def test_non_finite_values_become_none(self):
+        # NaN / overflow to Infinity are valid Python floats but not valid JSON,
+        # so they must be normalized to None (null) to avoid breaking the batch
+        # update during serialization.
+        for value in ('NaN', 'nan', 'Infinity', '-Infinity', '1e309', '-1e309'):
+            with self.subTest(value=value):
+                self.assertIsNone(parse_number(value))
+
 
 class ParseDurationTest(unittest.TestCase):
     def test_hms_format(self):
@@ -139,16 +149,23 @@ class ParseDurationTest(unittest.TestCase):
     def test_unparseable_value_becomes_none(self):
         self.assertIsNone(parse_duration('abc'))
 
+    def test_non_finite_value_becomes_none(self):
+        self.assertIsNone(parse_duration('NaN'))
+        self.assertIsNone(parse_duration('1e309'))
+
 
 class ParseRowTest(unittest.TestCase):
     def test_number_and_rate(self):
         self.assertEqual(parse_row('number', '123', {}), 123.0)
         self.assertEqual(parse_row('rate', '3.5', {}), 3.5)
         self.assertIsNone(parse_row('number', 'N/A', {}))
+        self.assertIsNone(parse_row('number', '1e309', {}))
+        self.assertIsNone(parse_row('number', 'NaN', {}))
 
     def test_duration(self):
         self.assertEqual(parse_row('duration', '1:30:00', {}), 5400)
         self.assertIsNone(parse_row('duration', 'abc', {}))
+        self.assertIsNone(parse_row('duration', 'NaN', {}))
 
     def test_date(self):
         self.assertEqual(

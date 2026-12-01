@@ -1,5 +1,6 @@
 import re
 import json
+import math
 import csv
 import os
 import pytz
@@ -97,9 +98,12 @@ def parse_image(cell_value):
 
 def parse_number(cell_value):
     try:
-        return float(cell_value)
+        value = float(cell_value)
     except:
         return None
+    if not math.isfinite(value):
+        return None
+    return value
 
 def parse_duration(cell_value):
     parsed_value = parse_number(cell_value)
