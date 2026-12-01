@@ -65,6 +65,8 @@ function set_env() {
 function run_tests() {
     set_env
     set -e
+    # unit tests under tests/ (pure logic, no external dependencies)
+    $PYTHON -m unittest discover -s tests -v
     # test sql
     python ${EVENTS_TESTDIR}/sql/sql_test.py
     # test webhook destination validation, transport, and worker behavior
