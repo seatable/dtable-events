@@ -34,6 +34,8 @@ class NotFoundException(Exception):
 
 def parse_response(response):
     if response.status_code >= 400:
+        logger.error('request failed: %s %s, status_code=%s, response=%s',
+                     response.request.method, response.request.url, response.status_code, response.text[:2000])
         if response.status_code == 404:
             raise NotFoundException()
         try:

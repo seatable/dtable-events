@@ -30,6 +30,8 @@ def get_access_token(username, dtable_uuid, timeout=300, is_internal=False):
 
 def parse_response(response):
     if response.status_code >= 400:
+        logger.error('request failed: %s %s, status_code=%s, response=%s',
+                     response.request.method, response.request.url, response.status_code, response.text[:2000])
         raise ConnectionError(response.status_code, response.text)
     else:
         try:
@@ -71,7 +73,8 @@ class DTableWebAPI:
         try:
             resp = requests.get(url, headers=headers, json=json_data)
             if resp.status_code != 200:
-                logger.error('check run script permission error response: %s', resp.status_code)
+                logger.error('request failed: %s %s, status_code=%s, response=%s',
+                             resp.request.method, resp.request.url, resp.status_code, resp.text[:2000])
                 return False
             permission_dict = resp.json()
         except Exception as e:
@@ -89,7 +92,8 @@ class DTableWebAPI:
         try:
             resp = requests.get(url, headers=headers, json=json_data)
             if resp.status_code != 200:
-                logger.error('check run script permission error response: %s', resp.status_code)
+                logger.error('request failed: %s %s, status_code=%s, response=%s',
+                             resp.request.method, resp.request.url, resp.status_code, resp.text[:2000])
                 return False
             permission_dict = resp.json()
         except Exception as e:
@@ -107,7 +111,8 @@ class DTableWebAPI:
         try:
             resp = requests.get(url, headers=headers, params=params)
             if resp.status_code != 200:
-                logger.error('get scripts running limit error response: %s', resp.status_code)
+                logger.error('request failed: %s %s, status_code=%s, response=%s',
+                             resp.request.method, resp.request.url, resp.status_code, resp.text[:2000])
                 return 0
             scripts_running_limit = resp.json()['scripts_running_limit']
         except Exception as e:
@@ -125,7 +130,8 @@ class DTableWebAPI:
         try:
             resp = requests.get(url, headers=headers, params=params)
             if resp.status_code != 200:
-                logger.error('get scripts running limit error response: %s', resp.status_code)
+                logger.error('request failed: %s %s, status_code=%s, response=%s',
+                             resp.request.method, resp.request.url, resp.status_code, resp.text[:2000])
                 return 0
             scripts_running_limit = resp.json()['scripts_running_limit']
         except Exception as e:
