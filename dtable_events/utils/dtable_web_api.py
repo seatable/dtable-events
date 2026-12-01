@@ -133,18 +133,6 @@ class DTableWebAPI:
             return 0
         return scripts_running_limit
 
-    def get_script_api_token(self, dtable_uuid, username=None, app_name=None):
-        payload = {
-            'dtable_uuid': uuid_str_to_36_chars(dtable_uuid),
-            'exp': int(time.time()) + 60 * 60,
-        }
-        if username:
-            payload['username'] = username
-        if app_name:
-            payload['app_name'] = app_name
-        temp_api_token = jwt.encode(payload, SEATABLE_FAAS_AUTH_TOKEN, algorithm='HS256')
-        return temp_api_token
-
     def run_script(self, dtable_uuid, script_name, context_data, owner, org_id, scripts_running_limit, operate_from, operator):
         headers = {'Authorization': 'Token ' + SEATABLE_FAAS_AUTH_TOKEN}
         url = SEATABLE_FAAS_URL.strip('/') + '/run-script/'
@@ -154,7 +142,6 @@ class DTableWebAPI:
             'context_data': context_data,
             'owner': owner,
             'org_id': org_id,
-            'temp_api_token': self.get_script_api_token(dtable_uuid, app_name=script_name),
             'scripts_running_limit': scripts_running_limit,
             'operate_from': operate_from,
             'operator': operator
