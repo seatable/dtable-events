@@ -248,7 +248,7 @@ def export_seadb_view_to_excel(payload, task_id, tasks_status_map, timeout=IO_SE
         title = escape_sheet_name(payload['sheet_name'])
         title = XML_INVALID_CHARACTERS.sub('', title)[:31]
         sheet = workbook.create_sheet(title or 'View')
-        sheet.append([text_cell(sheet, column['name']) for column in columns])
+        sheet.append([text_cell(sheet, column.get('display_name') or column['name']) for column in columns])
         truncated = False
         for rows in query_pages(payload, row_limit, deadline, state):
             remaining = row_limit - state['handled_row_count']
