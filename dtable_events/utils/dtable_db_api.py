@@ -28,6 +28,8 @@ class Request429Error(Exception):
 
 def parse_response(response):
     if response.status_code >= 400:
+        logger.error('request failed: %s %s, status_code=%s, response=%s',
+                     response.request.method, response.request.url, response.status_code, response.text[:2000])
         if response.status_code == 429:
             raise Request429Error()
         try:
@@ -218,7 +220,8 @@ class DTableDBAPI(object):
         }
         resp = requests.post(api_url, json=params, headers=self.headers, timeout=TIMEOUT)
         if not resp.status_code == 200:
-            logger.error('error insert rows resp: %s', resp.text)
+            logger.error('request failed: %s %s, status_code=%s, response=%s',
+                         resp.request.method, resp.request.url, resp.status_code, resp.text[:2000])
             raise RowInsertedError
         return resp.json()
 
@@ -234,6 +237,8 @@ class DTableDBAPI(object):
         }
         resp = requests.put(url, json=json_data, headers=self.headers, timeout=TIMEOUT)
         if not resp.status_code == 200:
+            logger.error('request failed: %s %s, status_code=%s, response=%s',
+                         resp.request.method, resp.request.url, resp.status_code, resp.text[:2000])
             raise RowUpdatedError
         return resp.json()
 
@@ -249,6 +254,8 @@ class DTableDBAPI(object):
         }
         resp = requests.delete(url, json=json_data, headers=self.headers, timeout=TIMEOUT)
         if not resp.status_code == 200:
+            logger.error('request failed: %s %s, status_code=%s, response=%s',
+                         resp.request.method, resp.request.url, resp.status_code, resp.text[:2000])
             raise RowDeletedError
         return resp.json()
 

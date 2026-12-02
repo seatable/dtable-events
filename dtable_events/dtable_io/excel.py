@@ -1,5 +1,6 @@
 import re
 import json
+import math
 import csv
 import os
 import pytz
@@ -97,19 +98,22 @@ def parse_image(cell_value):
 
 def parse_number(cell_value):
     try:
-        return float(cell_value)
+        value = float(cell_value)
     except:
-        return ''
+        return None
+    if not math.isfinite(value):
+        return None
+    return value
 
 def parse_duration(cell_value):
     parsed_value = parse_number(cell_value)
-    if not parsed_value:
+    if parsed_value is None:
         try:
             value_list = re.split('[:：]', str(cell_value))
             hours, minutes, seconds = value_list
             return 3600 * int(hours) + 60 * int(minutes) + int(seconds)
         except Exception as e:
-            return ''
+            return None
     return parsed_value
 
 
@@ -745,8 +749,6 @@ def get_update_row_data(excel_row, dtable_row, excel_col_name_to_type):
             dtable_cell_val.sort()
         elif column_type == 'checkbox' and not excel_cell_val:
             excel_cell_val = False
-        dtable_cell_val = '' if dtable_cell_val is None else dtable_cell_val
-        excel_cell_val = '' if excel_cell_val is None else excel_cell_val
 
         if excel_cell_val != dtable_cell_val:
             update_excel_row[col_name] = excel_cell_val

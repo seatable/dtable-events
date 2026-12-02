@@ -1,10 +1,14 @@
 import os
 import uuid
 import time
+import logging
 import requests
 import jwt
 
 from dtable_events.app.config import DTABLE_STORAGE_SERVER_URL, DTABLE_PRIVATE_KEY
+
+
+logger = logging.getLogger(__name__)
 
 
 TIMEOUT = 90
@@ -25,6 +29,8 @@ def uuid_str_to_36_chars(dtable_uuid):
 
 def parse_response(response):
     if response.status_code >= 400:
+        logger.error('request failed: %s %s, status_code=%s, response=%s',
+                     response.request.method, response.request.url, response.status_code, response.text[:2000])
         raise StorageAPIError(response.status_code, response.text)
     else:
         if response.text:
@@ -96,6 +102,8 @@ class DTableStorageServerAPI(object):
         url = self.server_url + f'/backups/{dtable_uuid}/{version}'
         response = requests.get(url, headers=gen_storage_server_headers(), timeout=TIMEOUT)
         if not response.ok:
+            logger.error('request failed: %s %s, status_code=%s, response=%s',
+                         response.request.method, response.request.url, response.status_code, response.text[:2000])
             raise ConnectionError(response.status_code, 'get backup failed')
         return response.content
 
@@ -113,6 +121,7 @@ class DTableStorageServerAPI(object):
             os.rename(temp_path, file_path)
 
         except Exception as e:
+            logger.error('get backup chunked failed: %s', e)
             if os.path.exists(temp_path):
                 os.remove(temp_path)
 

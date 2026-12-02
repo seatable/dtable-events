@@ -1,10 +1,14 @@
 import requests
 import time
+import logging
 from dtable_events.utils import get_file_ext, process_pdf_to_images
 from dtable_events.utils.constants import EXTRACT_TEXT_SUPPORTED_FILES
 import jwt
 
 from dtable_events.app.config import DTABLE_PRIVATE_KEY
+
+logger = logging.getLogger(__name__)
+
 
 class DTableAIAPIError(Exception):
     pass
@@ -41,6 +45,8 @@ class DTableAIAPI:
             result = response.json()
             return result.get('summary', '')
         else:
+            logger.error('request failed: %s %s, status_code=%s, response=%s',
+                         response.request.method, response.request.url, response.status_code, response.text[:2000])
             raise DTableAIAPIError(f"Failed to summarize text: {response.text}")
 
     def classify(self, content, classify_prompt=''):
@@ -63,6 +69,8 @@ class DTableAIAPI:
             classification = result.get('classification', [])
             return classification
         else:
+            logger.error('request failed: %s %s, status_code=%s, response=%s',
+                         response.request.method, response.request.url, response.status_code, response.text[:2000])
             raise DTableAIAPIError(f"Failed to classify text: {response.text}")
 
     def ocr(self, file_name, file_content):
@@ -96,6 +104,8 @@ class DTableAIAPI:
             result = response.json()
             return result.get('ocr_result', '')
         else:
+            logger.error('request failed: %s %s, status_code=%s, response=%s',
+                         response.request.method, response.request.url, response.status_code, response.text[:2000])
             raise DTableAIAPIError(f"Failed to ocr file: {response.text}")
 
     def extract(self, content, extract_fields, extract_prompt):
@@ -119,6 +129,8 @@ class DTableAIAPI:
             result = response.json()
             return result.get('extracted_data', {})
         else:
+            logger.error('request failed: %s %s, status_code=%s, response=%s',
+                         response.request.method, response.request.url, response.status_code, response.text[:2000])
             raise DTableAIAPIError(f"Failed to extract information: {response.text}")
 
     def custom(self, content):
@@ -140,6 +152,8 @@ class DTableAIAPI:
             result = response.json()
             return result.get('result', '')
         else:
+            logger.error('request failed: %s %s, status_code=%s, response=%s',
+                         response.request.method, response.request.url, response.status_code, response.text[:2000])
             raise DTableAIAPIError(f"Failed to process custom AI request: {response.text}")
 
     def recognize_chinese_invoice(self, file_name, file_content):
@@ -159,4 +173,6 @@ class DTableAIAPI:
             result = response.json()
             return result.get('result', {})
         else:
+            logger.error('request failed: %s %s, status_code=%s, response=%s',
+                         response.request.method, response.request.url, response.status_code, response.text[:2000])
             raise DTableAIAPIError(f"Failed to recognize Chinese invoice: {response.text}")
