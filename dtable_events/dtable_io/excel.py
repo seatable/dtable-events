@@ -1623,11 +1623,11 @@ def parse_number_format(column_data, cell_value, *, decimal_formatter=None):
 
 def convert_time_to_utc_str(time_str):
     if 'Z' in time_str:
-        utc_time = datetime.strptime(time_str, '%Y-%m-%dT%H:%M:%S.%fZ')
+        utc_time = parser.isoparse(time_str)
         return utc_to_tz(utc_time, timezone).strftime('%Y-%m-%d %H:%M:%S')
     elif '+00:00' in time_str:
         # deal not big_data time_str
-        utc_time = datetime.strptime(time_str, '%Y-%m-%dT%H:%M:%S.%f+00:00')
+        utc_time = parser.isoparse(time_str)
         return utc_to_tz(utc_time, timezone).strftime('%Y-%m-%d %H:%M:%S')
     elif '+' in time_str:
         # deal big_data time_str
