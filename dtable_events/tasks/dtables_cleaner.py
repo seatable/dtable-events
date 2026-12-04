@@ -2,7 +2,8 @@ import os
 import logging
 from threading import Thread, Event
 
-from dtable_events.utils import get_python_executable, run
+from dtable_events.utils.command_logging import run_logged_command
+from dtable_events.utils import get_python_executable
 from dtable_events.app.config import dtable_web_dir, TRASH_CLEAN_AFTER_DAYS
 
 __all__ = [
@@ -62,10 +63,9 @@ class DTablesCleanerTimer(Thread):
                         python_exec,
                         manage_py,
                         'clean_trash_dtables',
-                        self._expire_seconds,
+                        str(self._expire_seconds),
                     ]
-                    with open(self._logfile, 'a') as fp:
-                        run(cmd, cwd=dtable_web_dir, output=fp)
+                    run_logged_command(cmd, self._logfile, cwd=dtable_web_dir)
                 except Exception as e:
                     logging.exception('error when cleaning trash dtables: %s', e)
 

@@ -2,7 +2,8 @@ import os
 import logging
 from threading import Thread, Event
 
-from dtable_events.utils import get_opt_from_conf_or_env, get_python_executable, run, parse_bool
+from dtable_events.utils.command_logging import run_logged_command
+from dtable_events.utils import get_opt_from_conf_or_env, get_python_executable, parse_bool
 from dtable_events.app.config import dtable_web_dir
 
 __all__ = [
@@ -69,8 +70,7 @@ class DTableRowsCounterTimer(Thread):
                         manage_py,
                         'count_user_org_rows'
                     ]
-                    with open(self._logfile, 'a') as fp:
-                        run(cmd, cwd=dtable_web_dir, output=fp)
+                    run_logged_command(cmd, self._logfile, cwd=dtable_web_dir)
                 except Exception as e:
                     logging.exception('error when counting rows: %s', e)
 

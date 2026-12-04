@@ -6,7 +6,8 @@ from threading import Thread, Event
 
 from dtable_events.app.config import ENABLE_WEIXIN, ENABLE_WORK_WEIXIN, ENABLE_DINGTALK, dtable_web_dir, \
     INSTANT_SENDER_INTERVAL
-from dtable_events.utils import get_python_executable, parse_bool, run
+from dtable_events.utils.command_logging import run_logged_command
+from dtable_events.utils import get_python_executable, parse_bool
 
 __all__ = [
     'InstantNoticeSender',
@@ -73,8 +74,7 @@ class InstantNoticeSenderTimer(Thread):
                         'send_instant_notices',
                     ]
 
-                    with open(self._logfile, 'a') as fp:
-                        run(cmd, cwd=dtable_web_dir, output=fp)
+                    run_logged_command(cmd, self._logfile, cwd=dtable_web_dir)
                 except Exception as e:
                     logging.exception('send instant notices error: %s', e)
 
