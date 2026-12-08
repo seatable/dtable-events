@@ -776,9 +776,9 @@ def create_dst_table_or_update_columns(dst_dtable_uuid, dst_table_id, dst_table_
         ### batch update columns
         if to_be_updated_columns:
             columns = [{
-                'key': col.get('key'),
-                'type': col.get('type'),
-                'data': col.get('data')
+                'column_key': col.get('key'),
+                'column_type': col.get('type'),
+                'column_data': col.get('data')
             } for col in to_be_updated_columns]
             try:
                 dst_dtable_server_api.batch_update_columns_by_table_id(dst_table_id, columns)
