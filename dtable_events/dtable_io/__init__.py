@@ -35,7 +35,7 @@ from dtable_events.dtable_io.excel import parse_excel_csv_to_json, import_excel_
 from dtable_events.statistics.db import save_email_sending_records, batch_save_email_sending_records
 from dtable_events.data_sync.data_sync_utils import run_sync_emails
 from dtable_events.utils import is_valid_email, uuid_str_to_36_chars, gen_file_upload_url, uuid_str_to_32_chars
-from dtable_events.utils.dtable_db_api import DTableDBAPI
+from dtable_events.utils.dtable_db_api import DTableDBAPI, convert_db_rows
 from dtable_events.utils.dtable_server_api import DTableServerAPI, BaseExceedsException
 from dtable_events.utils.dtable_web_api import DTableWebAPI
 from dtable_events.utils.exception import ExcelFormatError
@@ -902,6 +902,93 @@ def convert_page_design_to_pdf(dtable_uuid, page_id, row_id, username):
         get_playwright_manager().batch_urls_to_pdf_sync([{'url': url, 'filename': filename, 'selector': '#page-design-render-complete'}], target_dir)
     except Exception as e:
         dtable_io_logger.exception('dtable: %s plugin: page-design page: %s row: %s error: %s', dtable_uuid, page_id, row_id, e)
+
+
+def convert_page_design_to_pdf_and_save(dtable_uuid, page_id, row_id, username, target_table, target_row_id, target_column, file_name):
+    """ convert page design to pdf, then upload the pdf to target file column and update the row.
+
+    Runs in dtable-events worker, so dtable-web only enqueues and returns task_id.
+    """
+    if not username:
+        username = 'dtable-events'
+
+    db_session = init_db_session_class()()
+    sql = "SELECT w.`owner`, w.`org_id`, w.`repo_id`, d.`workspace_id` FROM dtables d JOIN workspaces w ON d.workspace_id=w.id WHERE d.uuid=:dtable_uuid"
+    try:
+        result = db_session.execute(text(sql), {'dtable_uuid': uuid_str_to_32_chars(dtable_uuid)}).fetchone()
+    except Exception as e:
+        dtable_io_logger.error('query dtable %s owner, org_id error %s', dtable_uuid, e)
+        raise
+    finally:
+        db_session.close()
+
+    if not result:
+        raise Exception('dtable %s not found' % dtable_uuid)
+
+    kwargs = {'org_id': result.org_id, 'owner_id': result.owner}
+    dtable_server_api = DTableServerAPI(
+        username, dtable_uuid, INNER_DTABLE_SERVER_URL,
+        dtable_web_service_url=DTABLE_WEB_SERVICE_URL,
+        workspace_id=result.workspace_id,
+        repo_id=result.repo_id,
+        kwargs=kwargs
+    )
+
+    # convert page design to pdf
+    target_dir = '/tmp/dtable-io/convert-page-to-pdf'
+    if not os.path.isdir(target_dir):
+        os.makedirs(target_dir)
+
+    url = DTABLE_WEB_SERVICE_URL.strip('/') + '/dtable/%s/page-design/%s/row/%s/' % (uuid_str_to_36_chars(dtable_uuid), page_id, row_id)
+    url += '?access-token=%s&need_convert=%s' % (dtable_server_api.internal_access_token, 0)
+    filename = '%s_%s_%s.pdf' % (dtable_uuid, page_id, row_id)
+    pdf_path = os.path.join(target_dir, filename)
+    try:
+        get_playwright_manager().batch_urls_to_pdf_sync([{'url': url, 'filename': filename, 'selector': '#page-design-render-complete'}], target_dir)
+        if not os.path.isfile(pdf_path):
+            raise Exception("can't find converted pdf")
+    except Exception as e:
+        dtable_io_logger.exception('dtable: %s plugin: page-design page: %s row: %s error: %s', dtable_uuid, page_id, row_id, e)
+        clear_tmp_file(pdf_path)
+        raise Exception('convert page design to pdf error')
+
+    # upload file and update table
+    try:
+        if not file_name.endswith('.pdf'):
+            file_name = file_name + '.pdf'
+        info_dict = dtable_server_api.upload_local_file(file_name, pdf_path, file_type='file')
+
+        # row perhaps changed, so get row again
+        dtable_db_api = DTableDBAPI(username, dtable_uuid, INNER_DTABLE_DB_URL, kwargs=kwargs)
+        sql = "SELECT * FROM `%s` WHERE _id=?" % target_table.replace('`', '``')
+        results, metadata = dtable_db_api.query(sql, convert=True, server_only=True, parameters=[target_row_id])
+        rows = convert_db_rows(metadata, results)
+        if not rows:
+            raise Exception('row not found')
+        row = rows[0]
+
+        files = row.get(target_column)
+        if not files or not isinstance(files, list):  # cell value is None(null) or other invalid values
+            update_row = {target_column: [info_dict]}
+        else:
+            flag = False
+            for file in files:
+                if file['name'] == info_dict['name']:
+                    file.update(info_dict)
+                    flag = True
+                    break
+            if flag:
+                update_row = {target_column: files}
+            else:
+                update_row = {target_column: files + [info_dict]}
+        dtable_server_api.update_row(target_table, target_row_id, update_row)
+    except Exception as e:
+        dtable_io_logger.exception('upload file or update table error: %s', e)
+        raise Exception('upload file or update table error')
+    finally:
+        clear_tmp_file(pdf_path)
+
+    return {'success': True, 'info_dict': info_dict}
 
 
 def convert_document_to_pdf(dtable_uuid, doc_uuid, row_id, username):

@@ -340,6 +340,18 @@ class TaskManager(object):
 
         return task_id
 
+    def convert_page_design_to_pdf_and_save(self, dtable_uuid, page_id, row_id, username, target_table, target_row_id, target_column, file_name):
+        from dtable_events.dtable_io import convert_page_design_to_pdf_and_save
+
+        task_id = str(uuid.uuid4())
+        task = (convert_page_design_to_pdf_and_save,
+                (dtable_uuid, page_id, row_id, username, target_table, target_row_id, target_column, file_name))
+        self.tasks_queue.put(task_id)
+        self.tasks_map[task_id] = task
+        publish_metric(self.tasks_queue.qsize(), 'io_task_queue_size', metric_help=TASK_MANAGER_METRIC_HELP)
+
+        return task_id
+
     @log_function_call
     def add_import_table_from_base_task(self, context):
         from dtable_events.dtable_io.import_table_from_base import import_table_from_base
