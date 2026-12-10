@@ -445,6 +445,37 @@ def convert_page_design_to_pdf():
     return make_response(({'task_id': task_id}, 200))
 
 
+@app.route('/convert-page-design-to-pdf-and-save', methods=['POST'])
+def convert_page_design_to_pdf_and_save():
+    is_valid, error = check_auth_token(request)
+    if not is_valid:
+        return make_response((error, 403))
+
+    if task_manager.tasks_queue.full():
+        dtable_io_logger.warning('dtable io server busy, queue size: %d, current tasks: %s, threads is_alive: %s'
+                                 % (task_manager.tasks_queue.qsize(), task_manager.current_task_info,
+                                    task_manager.threads_is_alive()))
+        return make_response(('dtable io server busy.', 400))
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return make_response(('params invalid.', 400))
+    text_fields = ('dtable_uuid', 'page_id', 'row_id', 'target_table', 'target_row_id', 'target_column', 'file_name')
+    if not all(isinstance(payload.get(key), str) and payload[key] for key in text_fields):
+        return make_response(('params invalid.', 400))
+    username = payload.get('username') or 'dtable-events'
+
+    try:
+        task_id = task_manager.convert_page_design_to_pdf_and_save(
+            payload['dtable_uuid'], payload['page_id'], payload['row_id'], username,
+            payload['target_table'], payload['target_row_id'], payload['target_column'], payload['file_name'])
+    except Exception as e:
+        dtable_io_logger.error(e)
+        return make_response((e, 500))
+
+    return make_response(({'task_id': task_id}, 200))
+
+
 @app.route('/convert-document-to-pdf', methods=['GET'])
 def convert_document_to_pdf():
     is_valid, error = check_auth_token(request)
