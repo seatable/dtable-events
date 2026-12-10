@@ -941,7 +941,7 @@ def convert_page_design_to_pdf_and_save(dtable_uuid, page_id, row_id, username, 
 
     url = DTABLE_WEB_SERVICE_URL.strip('/') + '/dtable/%s/page-design/%s/row/%s/' % (uuid_str_to_36_chars(dtable_uuid), page_id, row_id)
     url += '?access-token=%s&need_convert=%s' % (dtable_server_api.internal_access_token, 0)
-    filename = '%s_%s_%s.pdf' % (dtable_uuid, page_id, row_id)
+    filename = '%s_%s_%s_%s.pdf' % (dtable_uuid, page_id, row_id, uuid.uuid4().hex)
     pdf_path = os.path.join(target_dir, filename)
     try:
         get_playwright_manager().batch_urls_to_pdf_sync([{'url': url, 'filename': filename, 'selector': '#page-design-render-complete'}], target_dir)
