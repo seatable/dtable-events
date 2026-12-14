@@ -1713,7 +1713,7 @@ def gen_decimal_format(num):
 
 
 def check_and_replace_sheet_name(sheet_name):
-    """/ ?\ * [ ] chars is invalid excel sheet name, replace these chars with _ """
+    r"""/ ?\ * [ ] chars is invalid excel sheet name, replace these chars with _ """
 
     invalid_chars = ['/', '?', '\\', '*', '[', ']', ':']
     for char in invalid_chars:
