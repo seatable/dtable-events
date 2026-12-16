@@ -8,7 +8,7 @@ from sql.column_reference import TEST_COLUMNS, TABLES, LINK_COLUMN
 from sql.test_reference import TEST_CONDITIONS, TEST_CONDITIONS_LINK
 from dtable_events import filter2sql, linkRecords2sql, statistic2sql
 from dtable_events.utils.constants import StatisticType
-from dtable_events.utils.sql_generator import pre_filter_to_filter_term
+from dtable_events.utils.sql_generator import pre_filter_to_filter_term, StatisticSQLGenerator
 
 class SqlTest(unittest.TestCase):
 
@@ -227,6 +227,40 @@ class SqlTest(unittest.TestCase):
             ]),
             "SELECT * FROM `Table1` WHERE (((`Dept` IN (1, 2, 3, 999)))) LIMIT 0, 100",
         )
+
+    def test_empty_nested_filter_group_skipped(self):
+        columns = [
+            {'key': '0000', 'name': '名称', 'type': 'text'},
+        ]
+        # nested filter groups whose inner filters all have empty terms must not produce WHERE ()
+        empty_nested_filters = [
+            {'filter_conjunction': 'And', 'filters': [{'column_key': '0000', 'filter_predicate': 'contains', 'filter_term': ''}]},
+            {'column_key': '0000', 'filter_predicate': 'contains', 'filter_term': ''},
+            {'filter_conjunction': 'And', 'filters': []},
+        ]
+        self.assertEqual(
+            filter2sql(self.table_name, columns, {'filters': empty_nested_filters, 'filter_conjunction': 'And'}),
+            "SELECT * FROM `Table1` LIMIT 0, 100",
+        )
+        # mixing an empty nested filter group with a valid filter must only keep the valid condition
+        mixed_filters = [
+            {'filter_conjunction': 'And', 'filters': [{'column_key': '0000', 'filter_predicate': 'contains', 'filter_term': ''}]},
+            {'column_key': '0000', 'filter_predicate': 'contains', 'filter_term': 'abc'},
+        ]
+        self.assertEqual(
+            filter2sql(self.table_name, columns, {'filters': mixed_filters, 'filter_conjunction': 'And'}),
+            "SELECT * FROM `Table1` WHERE (`名称` ilike '%abc%') LIMIT 0, 100",
+        )
+        # StatisticSQLGenerator._filter_2_sql must also skip empty nested filter groups cleanly
+        table = {'_id': '0000', 'name': self.table_name, 'columns': columns}
+        stat_gen = StatisticSQLGenerator(
+            table,
+            StatisticType.BAR,
+            {'filters': empty_nested_filters[:2], 'filter_conjunction': 'And'},
+            '', '', [], [],
+        )
+        self.assertEqual(stat_gen.filter_sql, '')
+        self.assertEqual(stat_gen._filter_item_2_sql({'filter_conjunction': 'And', 'filters': []}), '')
 
 
 if __name__ == '__main__':
