@@ -21,6 +21,7 @@ PDF_RELAY_CLEANUP_DUE_KEY = 'pdf_relay_cleanup_due'
 PDF_TASK_PREFIX = 'pdf_task:'
 PDF_RESULT_PREFIX = 'pdf_task_result:'
 PDF_RELAY_DIR = '/pdf-relay'
+PDF_RELAY_CLEANUP_RETRY_BACKOFF = 300
 
 
 class PdfRelayCleaner(object):
@@ -44,47 +45,72 @@ class PdfRelayCleaner(object):
             logger.exception('get due pdf relay cleanup tasks error: %s', e)
             return
         for task_id in due_task_ids or []:
+            retry = False
             try:
-                self._clean_task(task_id)
+                retry = self._clean_task(task_id)
             except Exception as e:
                 logger.exception('clean pdf relay task %s error: %s', task_id, e)
+                retry = True
+            if retry:
+                self._defer_task(task_id, now)
+
+    def _defer_task(self, task_id, now):
+        try:
+            self._redis_client.zadd(
+                PDF_RELAY_CLEANUP_DUE_KEY,
+                {task_id: int(now) + PDF_RELAY_CLEANUP_RETRY_BACKOFF},
+            )
+        except Exception as e:
+            logger.exception('defer pdf relay cleanup task %s error: %s', task_id, e)
 
     def _delete_task_records(self, task_id):
+        deleted = True
         for key in (f'{PDF_TASK_PREFIX}{task_id}', f'{PDF_RESULT_PREFIX}{task_id}'):
             try:
                 self._redis_client.delete(key)
             except Exception as e:
+                deleted = False
                 logger.exception('delete pdf task record %s error: %s', key, e)
+        return deleted
 
     def _clear_cleanup(self, task_id):
+        cleanup_deleted = False
         try:
             self._redis_client.delete(f'{PDF_RELAY_CLEANUP_PREFIX}{task_id}')
-            self._redis_client.zrem(PDF_RELAY_CLEANUP_DUE_KEY, task_id)
+            cleanup_deleted = True
         except Exception as e:
             logger.exception('clear pdf relay cleanup record %s error: %s', task_id, e)
-        self._delete_task_records(task_id)
+        due_cleared = False
+        if cleanup_deleted:
+            try:
+                self._redis_client.zrem(PDF_RELAY_CLEANUP_DUE_KEY, task_id)
+                due_cleared = True
+            except Exception as e:
+                logger.exception('clear pdf relay cleanup due marker %s error: %s', task_id, e)
+        records_deleted = self._delete_task_records(task_id)
+        return cleanup_deleted and due_cleared and records_deleted
 
     def _clean_task(self, task_id):
         cleanup_key = f'{PDF_RELAY_CLEANUP_PREFIX}{task_id}'
         raw = self._redis_client.get(cleanup_key)
         if not raw:
             logger.info('pdf relay cleanup record %s missing, remove due marker', task_id)
+            due_cleared = False
             try:
                 self._redis_client.zrem(PDF_RELAY_CLEANUP_DUE_KEY, task_id)
+                due_cleared = True
             except Exception as e:
                 logger.exception('remove due marker %s error: %s', task_id, e)
-            self._delete_task_records(task_id)
-            return
+            records_deleted = self._delete_task_records(task_id)
+            return not (due_cleared and records_deleted)
         try:
             record = json.loads(raw)
         except Exception as e:
             logger.error('invalid pdf relay cleanup record %s: %s', task_id, e)
-            self._clear_cleanup(task_id)
-            return
+            return not self._clear_cleanup(task_id)
         if not isinstance(record, dict):
             logger.error('invalid pdf relay cleanup record %s: %s', task_id, record)
-            self._clear_cleanup(task_id)
-            return
+            return not self._clear_cleanup(task_id)
         repo_id = record.get('repo_id')
         expected_path = f'{PDF_RELAY_DIR}/{task_id}.pdf'
         path = record.get('path') or expected_path
@@ -93,8 +119,7 @@ class PdfRelayCleaner(object):
             path = expected_path
         if not repo_id:
             logger.error('pdf relay cleanup record %s missing repo_id', task_id)
-            self._clear_cleanup(task_id)
-            return
+            return not self._clear_cleanup(task_id)
 
         parent_dir = os.path.dirname(path)
         filename = os.path.basename(path)
@@ -115,9 +140,10 @@ class PdfRelayCleaner(object):
                 deleted = False
         if not deleted:
             logger.warning('pdf relay cleanup %s not finished, retry later', task_id)
-            return
-        self._clear_cleanup(task_id)
+            return True
+        cleared = self._clear_cleanup(task_id)
         logger.info('cleaned pdf relay file %s', path)
+        return not cleared
 
 
 class PdfRelayCleanerTimer(Thread):
