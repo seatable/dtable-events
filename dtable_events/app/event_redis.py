@@ -90,7 +90,10 @@ class RedisClient(object):
 
     def delete(self, key):
         return self._redis.delete(key)
-    
+
+    def pipeline(self, transaction=True):
+        return self._redis.pipeline(transaction=transaction)
+
     def publish(self, channel_name, message):
         try:
             return self._redis.publish(channel_name, message)
@@ -107,6 +110,15 @@ class RedisClient(object):
 
     def llen(self, key):
         return self._redis.llen(key)
+
+    def zadd(self, key, mapping):
+        return self._redis.zadd(key, mapping)
+
+    def zrem(self, key, *values):
+        return self._redis.zrem(key, *values)
+
+    def zrangebyscore(self, key, min_score, max_score, start=0, num=None):
+        return self._redis.zrangebyscore(key, min_score, max_score, start=start, num=num)
 
 
 class RedisCache(object):
