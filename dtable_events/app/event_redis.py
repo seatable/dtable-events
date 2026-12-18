@@ -91,12 +91,6 @@ class RedisClient(object):
     def delete(self, key):
         return self._redis.delete(key)
 
-    def incr(self, key):
-        return self._redis.incr(key)
-
-    def expire(self, key, seconds):
-        return self._redis.expire(key, seconds)
-
     def pipeline(self, transaction=True):
         return self._redis.pipeline(transaction=transaction)
 
