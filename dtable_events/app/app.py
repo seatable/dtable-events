@@ -32,7 +32,7 @@ from dtable_events.activities.dtable_update_handler import DTableUpdateHander
 from dtable_events.activities.dtable_update_cache_manager import DTableUpdateCacheManager
 from dtable_events.tasks.metrics import MetricManager
 from dtable_events.tasks.ai_stats_worker import AIStatsWorker
-from dtable_events.tasks.pdf_relay_cleaner import PdfRelayCleaner
+from dtable_events.tasks.pdf_task_file_cleaner import PdfTaskFileCleaner
 
 
 class App(object):
@@ -48,8 +48,8 @@ class App(object):
         # but not necessary to start in foreground mode
         self._automations_pipeline = AutomationsPipeline()
 
-        # pdf relay cleanup runs in all modes
-        self._pdf_relay_cleaner = PdfRelayCleaner()
+        # pdf task file cleanup runs in all modes
+        self._pdf_task_file_cleaner = PdfTaskFileCleaner()
 
         if self._enable_foreground_tasks:
             self._dtable_io_server = DTableIOServer(self)
@@ -89,7 +89,7 @@ class App(object):
 
     def serve_forever(self):
 
-        self._pdf_relay_cleaner.start()
+        self._pdf_task_file_cleaner.start()
 
         if self._enable_foreground_tasks:
             self._dtable_io_server.start()                   # always True
