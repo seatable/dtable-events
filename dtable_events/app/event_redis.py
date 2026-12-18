@@ -91,6 +91,12 @@ class RedisClient(object):
     def delete(self, key):
         return self._redis.delete(key)
 
+    def incr(self, key):
+        return self._redis.incr(key)
+
+    def expire(self, key, seconds):
+        return self._redis.expire(key, seconds)
+
     def pipeline(self, transaction=True):
         return self._redis.pipeline(transaction=transaction)
 
@@ -116,6 +122,12 @@ class RedisClient(object):
 
     def zrem(self, key, *values):
         return self._redis.zrem(key, *values)
+
+    def zcount(self, key, min_score, max_score):
+        return self._redis.zcount(key, min_score, max_score)
+
+    def zremrangebyscore(self, key, min_score, max_score):
+        return self._redis.zremrangebyscore(key, min_score, max_score)
 
     def zrangebyscore(self, key, min_score, max_score, start=0, num=None):
         return self._redis.zrangebyscore(key, min_score, max_score, start=start, num=num)
