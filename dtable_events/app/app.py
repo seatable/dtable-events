@@ -26,13 +26,13 @@ from dtable_events.tasks.clean_db_records_worker import CleanDBRecordsWorker
 from dtable_events.data_sync.data_syncer import DataSyncer
 from dtable_events.workflow.workflow_actions import WorkflowActionsHandler
 from dtable_events.workflow.workflow_schedules_scanner import WorkflowSchedulesScanner
-from dtable_events.convert_page.manager import get_playwright_manager
 from dtable_events.api_calls.api_calls_counter import APICallsCounter
 from dtable_events.tasks.dtable_file_access_log_cleaner import DTableFileAccessLogCleaner
 from dtable_events.activities.dtable_update_handler import DTableUpdateHander
 from dtable_events.activities.dtable_update_cache_manager import DTableUpdateCacheManager
 from dtable_events.tasks.metrics import MetricManager
 from dtable_events.tasks.ai_stats_worker import AIStatsWorker
+from dtable_events.tasks.pdf_task_file_cleaner import PdfTaskFileCleaner
 
 
 class App(object):
@@ -48,9 +48,11 @@ class App(object):
         # but not necessary to start in foreground mode
         self._automations_pipeline = AutomationsPipeline()
 
+        # pdf task file cleanup runs in all modes
+        self._pdf_task_file_cleaner = PdfTaskFileCleaner()
+
         if self._enable_foreground_tasks:
             self._dtable_io_server = DTableIOServer(self)
-            self._playwright_manager = get_playwright_manager()
 
         if self._enable_background_tasks:
             # redis client subscriber
@@ -87,9 +89,9 @@ class App(object):
 
     def serve_forever(self):
 
+        self._pdf_task_file_cleaner.start()
 
         if self._enable_foreground_tasks:
-            self._playwright_manager.start()                 # always True
             self._dtable_io_server.start()                   # always True
 
         if self._enable_background_tasks:
