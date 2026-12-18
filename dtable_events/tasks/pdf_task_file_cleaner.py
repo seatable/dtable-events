@@ -15,13 +15,17 @@ __all__ = [
 ]
 
 PDF_TASK_FILE_CLEAN_BATCH_SIZE = 100
+PDF_TASK_FILE_CLEAN_TIME_BUDGET = 60
 
 
 class PdfTaskFileCleaner(object):
 
-    def __init__(self, session_class=None, batch_size=100):
+    def __init__(self, session_class=None, batch_size=PDF_TASK_FILE_CLEAN_BATCH_SIZE,
+                 time_budget=PDF_TASK_FILE_CLEAN_TIME_BUDGET):
         self._batch_size = int(batch_size)
+        self._time_budget = max(0.0, float(time_budget))
         self._session_class = session_class or init_db_session_class()
+        self._cursor = None
 
     def start(self):
         logging.info('Start pdf task file cleaner, cron = */15')
@@ -29,30 +33,51 @@ class PdfTaskFileCleaner(object):
 
     def clean(self):
         now = int(time.time())
-        try:
-            task_ids = self._load_expired_task_ids(now)
-        except Exception as e:
-            logger.exception('get expired pdf task files error: %s', e)
-            return
-        for task_id in task_ids:
+        deadline = time.monotonic() + self._time_budget
+        while time.monotonic() < deadline:
             try:
-                self._delete_task_file(task_id)
+                rows = self._load_expired_rows(now, self._cursor)
             except Exception as e:
-                logger.exception('clean pdf task file %s error: %s', task_id, e)
+                logger.exception('get expired pdf task files error: %s', e)
+                return
+            if not rows:
+                self._cursor = None
+                return
+            for task_id, expires_at in rows:
+                if time.monotonic() >= deadline:
+                    return
+                try:
+                    self._delete_task_file(task_id)
+                except Exception as e:
+                    logger.exception('clean pdf task file %s error: %s', task_id, e)
+                self._cursor = (expires_at, task_id)
+            if len(rows) < self._batch_size:
+                self._cursor = None
+                return
 
-    def _load_expired_task_ids(self, now):
+    def _load_expired_rows(self, now, cursor=None):
         session = self._session_class()
         try:
-            rows = session.execute(
-                text(
-                    'SELECT task_id FROM pdf_task_file '
+            params = {'now': now, 'limit': self._batch_size}
+            if cursor is None:
+                sql = (
+                    'SELECT task_id, expires_at FROM pdf_task_file '
                     'WHERE expires_at <= :now '
-                    'ORDER BY expires_at '
+                    'ORDER BY expires_at, task_id '
                     'LIMIT :limit'
-                ),
-                {'now': now, 'limit': self._batch_size},
-            )
-            return [row[0] for row in rows]
+                )
+            else:
+                params['last_expires_at'], params['last_task_id'] = cursor
+                sql = (
+                    'SELECT task_id, expires_at FROM pdf_task_file '
+                    'WHERE expires_at <= :now '
+                    'AND (expires_at > :last_expires_at '
+                    'OR (expires_at = :last_expires_at AND task_id > :last_task_id)) '
+                    'ORDER BY expires_at, task_id '
+                    'LIMIT :limit'
+                )
+            rows = session.execute(text(sql), params)
+            return [(row[0], row[1]) for row in rows]
         finally:
             session.close()
 
