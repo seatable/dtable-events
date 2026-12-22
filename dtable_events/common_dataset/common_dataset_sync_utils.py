@@ -81,6 +81,78 @@ def fix_column_data(column):
     return column
 
 
+def merge_src_columns_with_db_metadata(src_columns, db_metadata):
+    """Merge formula column metadata from dtable-db query metadata.
+
+    Rows returned by dtable-db and its column metadata come from the same
+    snapshot. Prefer that metadata for formula columns, while keeping the
+    dtable-server column metadata as fallback when query metadata is absent or
+    incomplete. Other column types keep their existing dtable-server metadata.
+    """
+    if not db_metadata or not isinstance(db_metadata, list):
+        return [deepcopy(col) for col in src_columns]
+
+    db_column_map = {}
+    for db_column in db_metadata:
+        if not isinstance(db_column, dict):
+            continue
+        key = db_column.get('key')
+        if key:
+            db_column_map[key] = db_column
+
+    merged_columns = []
+    for src_column in src_columns:
+        merged_column = deepcopy(src_column)
+        db_column = db_column_map.get(merged_column.get('key'))
+        if merged_column.get('type') == ColumnTypes.FORMULA and db_column:
+            db_data = db_column.get('data')
+            if isinstance(db_data, dict):
+                if not isinstance(merged_column.get('data'), dict):
+                    merged_column['data'] = {}
+                merged_column['data'].update(deepcopy(db_data))
+        merged_columns.append(merged_column)
+    return merged_columns
+
+
+def get_formula_array_text_value(dtable_db_cell_value, col_data):
+    """Convert a formula array value to text without dropping items."""
+    options = None
+    if isinstance(col_data, dict):
+        options = col_data.get('options')
+        if not options:
+            array_data = col_data.get('array_data')
+            if isinstance(array_data, dict):
+                options = array_data.get('options')
+
+    options_dict = {}
+    if isinstance(options, list):
+        for option in options:
+            if isinstance(option, dict) and option.get('id') is not None:
+                options_dict[option.get('id')] = option.get('name', '')
+
+    def flatten_values(value):
+        if isinstance(value, dict) and 'display_value' in value:
+            value = value['display_value']
+        if isinstance(value, list):
+            values = []
+            for item in value:
+                values.extend(flatten_values(item))
+            return values
+        return [value]
+
+    if isinstance(dtable_db_cell_value, list):
+        values = []
+        for item in flatten_values(dtable_db_cell_value):
+            if options_dict and isinstance(item, str) and item in options_dict:
+                values.append(str(options_dict[item]))
+            else:
+                values.append(str(item))
+        return ', '.join(values)
+    if isinstance(dtable_db_cell_value, dict):
+        return ', '.join(str(dtable_db_cell_value.get(v)) for v in dtable_db_cell_value)
+    return dtable_db_cell_value
+
+
 def transfer_link_formula_array_column(column, array_type, array_data):
     if not array_type:
         column['type'] = ColumnTypes.TEXT
@@ -476,7 +548,8 @@ def get_converted_cell_value(dtable_db_cell_value, transfered_column, col):
     elif col_type == ColumnTypes.LINK:
         return get_link_formula_converted_cell_value(transfered_column, dtable_db_cell_value, col_type)
     elif col_type == ColumnTypes.FORMULA:
-        result_type = col.get('data', {}).get('result_type')
+        col_data = col.get('data') or {}
+        result_type = col_data.get('result_type')
         if result_type == 'number':
             if type(dtable_db_cell_value) in (float, int):
                 return dtable_db_cell_value
@@ -496,14 +569,22 @@ def get_converted_cell_value(dtable_db_cell_value, transfered_column, col):
             if isinstance(dtable_db_cell_value, bool):
                 return dtable_db_cell_value
             return str(dtable_db_cell_value).upper() == 'TRUE'
+        elif result_type == 'array':
+            return get_formula_array_text_value(dtable_db_cell_value, col_data)
         elif result_type == 'string':
-            col_data = col.get('data', {})
-            options = col_data.get('options') if col_data else None
+            if isinstance(dtable_db_cell_value, list) and (
+                    col_data.get('array_type') or col_data.get('array_data')):
+                return get_formula_array_text_value(dtable_db_cell_value, col_data)
+            options = col_data.get('options')
+            if not options:
+                array_data = col_data.get('array_data')
+                if isinstance(array_data, dict):
+                    options = array_data.get('options')
             if options and isinstance(options, list):
                 options_dict = {option.get('id'): option.get('name', '') for option in options}
                 if isinstance(dtable_db_cell_value, list):
                     values = [options_dict.get(item, item) for item in dtable_db_cell_value]
-                    return ', '.join(values)
+                    return ', '.join(str(v) for v in values)
                 else:
                     return options_dict.get(dtable_db_cell_value, dtable_db_cell_value)
             else:
@@ -514,6 +595,9 @@ def get_converted_cell_value(dtable_db_cell_value, transfered_column, col):
                 else:
                     return dtable_db_cell_value
         else:
+            if isinstance(dtable_db_cell_value, list) and (
+                    col_data.get('array_type') or col_data.get('array_data')):
+                return get_formula_array_text_value(dtable_db_cell_value, col_data)
             if isinstance(dtable_db_cell_value, list):
                 return ', '.join(str(v) for v in dtable_db_cell_value)
             else:
@@ -911,6 +995,7 @@ def get_dataset_data(dataset_id, src_dtable_uuid, src_table, src_view_id, server
             'task_status_code': 500
         }
     rows_id_list, rows_dict = list(), dict()
+    columns_metadata = None
     src_columns_str = ', '.join(map(lambda col: f"`{col['name']}`", src_columns))
     sql_template = f"SELECT `_id`, {src_columns_str} FROM `{src_table['name']}` {filter_clause or ''} {sort_clause or ''}"
     start, step = 0, 10000
@@ -918,7 +1003,9 @@ def get_dataset_data(dataset_id, src_dtable_uuid, src_table, src_view_id, server
         sql = f"{sql_template} LIMIT {start}, {step}"
         cds_logger.debug('fetch src dtable: %s table: %s view: %s sql: %s', src_dtable_uuid, src_table['name'], src_view['_id'], sql[:200])
         try:
-            rows, _ = src_dtable_db_api.query(sql, convert=False, server_only=server_only)
+            rows, metadata = src_dtable_db_api.query(sql, convert=False, server_only=server_only)
+            if columns_metadata is None and metadata:
+                columns_metadata = metadata
         except Exception as e:
             cds_logger.error('fetch src dtable: %s table: %s view: %s sql: %s error: %s', src_dtable_uuid, src_table['name'], src_view['_id'], sql[:200], e)
             return None, {
@@ -938,7 +1025,11 @@ def get_dataset_data(dataset_id, src_dtable_uuid, src_table, src_view_id, server
             break
         start += step
     cds_logger.info('dataset_id: %s src_dtable_uuid: %s src_table_id: %s src_view_id: %s fetched rows: %s totally', dataset_id, src_dtable_uuid, src_table['_id'], src_view_id, len(rows_id_list))
-    dataset_data = {'rows_id_list': rows_id_list, 'rows_dict': rows_dict}
+    dataset_data = {
+        'rows_id_list': rows_id_list,
+        'rows_dict': rows_dict,
+        'columns_metadata': columns_metadata,
+    }
     return dataset_data, None
 
 
@@ -981,6 +1072,10 @@ def _import_sync_CDS(context):
     src_view = [view for view in src_table['views'] if view['_id'] == src_view_id][0]
     hidden_column_keys = src_view.get('hidden_columns', [])
     src_columns = [col for col in src_table['columns'] if col['key'] not in hidden_column_keys]
+    src_columns = merge_src_columns_with_db_metadata(
+        src_columns,
+        (dataset_data or {}).get('columns_metadata'),
+    )
 
     to_be_updated_columns, to_be_appended_columns, to_be_kept_columns, error = generate_synced_columns(src_columns, dst_columns=dst_columns)
     if error:
