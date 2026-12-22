@@ -1430,13 +1430,15 @@ class StatisticSQLGenerator(object):
         if not filter_item:
             return ''
         inner_filters = filter_item.get('filters')
-        if inner_filters and isinstance(inner_filters, list):
+        if isinstance(inner_filters, list):
             inner_filter_conjunction = filter_item.get('filter_conjunction') or 'And'
             inner_filter_condition_list = []
             for inner_item in inner_filters:
                 sql_condition = self._filter_item_2_sql(inner_item)
                 if sql_condition:
                     inner_filter_condition_list.append(sql_condition)
+            if not inner_filter_condition_list:
+                return ''
             inner_filter_conjunction_split = f" {inner_filter_conjunction} "
             return f"({inner_filter_conjunction_split.join(inner_filter_condition_list)})"
 
@@ -2774,13 +2776,15 @@ class BaseSQLGenerator(object):
 
     def _filter_item_2_sql(self, filter_item):
         inner_filters = filter_item.get('filters')
-        if inner_filters and isinstance(inner_filters, list):
+        if isinstance(inner_filters, list):
             inner_filter_conjunction = filter_item.get('filter_conjunction') or 'And'
             inner_filter_condition_list = []
             for inner_item in inner_filters:
                 sql_condition = self._filter_item_2_sql(inner_item)
                 if sql_condition:
                     inner_filter_condition_list.append(sql_condition)
+            if not inner_filter_condition_list:
+                return
             inner_filter_conjunction_split = f" {inner_filter_conjunction} "
             return f"({inner_filter_conjunction_split.join(inner_filter_condition_list)})"
         column_key = filter_item.get('column_key')
