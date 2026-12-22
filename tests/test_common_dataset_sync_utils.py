@@ -253,32 +253,82 @@ class FormulaArrayMetadataMergeTest(unittest.TestCase):
         self.assertEqual(value, 'option-1, option-2')
 
     def test_uses_db_array_metadata_when_result_type_is_stale_or_missing(self):
-        cases = [
+        result_type_cases = [
             ('stale_string', 'string'),
             ('missing', None),
+            ('stale_number', 'number'),
+            ('stale_bool', 'bool'),
+            ('stale_date', 'date'),
         ]
-        for case_name, result_type in cases:
-            with self.subTest(case=case_name):
+        for array_type in (ColumnTypes.SINGLE_SELECT, ColumnTypes.MULTIPLE_SELECT):
+            for case_name, result_type in result_type_cases:
+                with self.subTest(array_type=array_type, case=case_name):
+                    src_col = make_formula_column(
+                        'link-select', '{link.select}', 'array')
+                    db_metadata = make_db_metadata(
+                        '{link.select}', 'array', array_type,
+                        {'options': deepcopy(OPTIONS)})
+                    if result_type:
+                        src_col['data']['result_type'] = result_type
+                        db_metadata[0]['data']['result_type'] = result_type
+                    else:
+                        src_col['data'].pop('result_type')
+                        db_metadata[0]['data'].pop('result_type')
+
+                    merged_col = merge_src_columns_with_db_metadata(
+                        [src_col], db_metadata)[0]
+                    dst_col = transfer_column(merged_col)
+                    value, invalid_info = get_converted_cell_value_with_check(
+                        ['opt1', 'opt2'], dst_col, merged_col)
+
+                    self.assertEqual(dst_col['type'], ColumnTypes.TEXT)
+                    self.assertEqual(value, 'option-1, option-2')
+                    self.assertIsNone(invalid_info)
+
+    def test_prefers_db_array_data_options_over_top_level_options(self):
+        stale_options = [
+            {'id': 'opt1', 'name': 'old-name-1', 'color': '#59CB74'},
+            {'id': 'opt2', 'name': 'old-name-2', 'color': '#89D2EA'},
+        ]
+        src_col = make_formula_column(
+            'link-select', '{link.select}', 'number',
+            'single-select', {'options': deepcopy(stale_options)},
+            options=deepcopy(stale_options))
+        db_metadata = make_db_metadata(
+            '{link.select}', 'number', 'single-select',
+            {'options': deepcopy(OPTIONS)})
+
+        merged_col = merge_src_columns_with_db_metadata(
+            [src_col], db_metadata)[0]
+        dst_col = transfer_column(merged_col)
+        value, invalid_info = get_converted_cell_value_with_check(
+            ['opt1', 'opt2'], dst_col, merged_col)
+
+        self.assertEqual(dst_col['type'], ColumnTypes.TEXT)
+        self.assertEqual(value, 'option-1, option-2')
+        self.assertIsNone(invalid_info)
+
+    def test_scalar_formula_without_db_array_metadata_keeps_scalar_behavior(self):
+        cases = [
+            ('number', '12.5', ColumnTypes.NUMBER, 12.5),
+            ('bool', 'TRUE', ColumnTypes.CHECKBOX, True),
+            ('date', '2024-01-04', ColumnTypes.DATE, '2024-01-04'),
+        ]
+        for result_type, raw_value, expected_type, expected_value in cases:
+            with self.subTest(result_type=result_type):
                 src_col = make_formula_column(
-                    'link-select', '{link.select}', 'array')
+                    'scalar', 'formula', result_type)
                 db_metadata = make_db_metadata(
-                    '{link.select}', 'array', 'single-select',
-                    {'options': deepcopy(OPTIONS)})
-                if result_type:
-                    src_col['data']['result_type'] = result_type
-                    db_metadata[0]['data']['result_type'] = result_type
-                else:
-                    src_col['data'].pop('result_type')
-                    db_metadata[0]['data'].pop('result_type')
+                    'formula', result_type, None, None)
 
                 merged_col = merge_src_columns_with_db_metadata(
                     [src_col], db_metadata)[0]
                 dst_col = transfer_column(merged_col)
                 value, invalid_info = get_converted_cell_value_with_check(
-                    ['opt1', 'opt2'], dst_col, merged_col)
+                    raw_value, dst_col, merged_col)
 
-                self.assertEqual(dst_col['type'], ColumnTypes.TEXT)
-                self.assertEqual(value, 'option-1, option-2')
+                self.assertEqual(dst_col['type'], expected_type)
+                self.assertEqual(value, expected_value)
                 self.assertIsNone(invalid_info)
 
     def test_falls_back_to_server_metadata_when_db_metadata_missing(self):

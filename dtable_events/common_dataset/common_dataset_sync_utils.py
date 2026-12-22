@@ -110,6 +110,12 @@ def merge_src_columns_with_db_metadata(src_columns, db_metadata):
                 if not isinstance(merged_column.get('data'), dict):
                     merged_column['data'] = {}
                 merged_column['data'].update(deepcopy(db_data))
+                # dtable-db derives array_type/array_data for linked select
+                # formulas without updating a stale saved result_type.
+                if db_data.get('array_type') in (
+                        ColumnTypes.SINGLE_SELECT,
+                        ColumnTypes.MULTIPLE_SELECT):
+                    merged_column['data']['result_type'] = 'array'
         merged_columns.append(merged_column)
     return merged_columns
 
@@ -118,11 +124,11 @@ def get_formula_array_text_value(dtable_db_cell_value, col_data):
     """Convert a formula array value to text without dropping items."""
     options = None
     if isinstance(col_data, dict):
-        options = col_data.get('options')
-        if not options:
-            array_data = col_data.get('array_data')
-            if isinstance(array_data, dict):
-                options = array_data.get('options')
+        array_data = col_data.get('array_data')
+        if isinstance(array_data, dict) and isinstance(array_data.get('options'), list):
+            options = array_data.get('options')
+        else:
+            options = col_data.get('options')
 
     options_dict = {}
     if isinstance(options, list):
