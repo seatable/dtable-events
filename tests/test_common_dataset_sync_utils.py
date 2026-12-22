@@ -53,6 +53,8 @@ FUNCTION_NAMES = {
     'get_formula_array_text_value',
     'transfer_link_formula_array_column',
     'transfer_column',
+    'is_column_need_update',
+    'generate_synced_columns',
     'get_link_formula_converted_cell_value',
     'get_converted_cell_value',
     'get_converted_cell_value_with_check',
@@ -92,6 +94,8 @@ _FUNCS = load_definitions(
 
 merge_src_columns_with_db_metadata = _FUNCS['merge_src_columns_with_db_metadata']
 transfer_column = _FUNCS['transfer_column']
+is_column_need_update = _FUNCS['is_column_need_update']
+generate_synced_columns = _FUNCS['generate_synced_columns']
 get_converted_cell_value = _FUNCS['get_converted_cell_value']
 get_converted_cell_value_with_check = _FUNCS['get_converted_cell_value_with_check']
 
@@ -364,6 +368,207 @@ class FormulaArrayMetadataMergeTest(unittest.TestCase):
             [link_col], db_metadata)[0]
 
         self.assertEqual(merged_col, link_col)
+
+
+def make_duration_formula_column(data):
+    return {
+        'key': 'col1',
+        'name': 'duration',
+        'type': ColumnTypes.FORMULA,
+        'data': data,
+    }
+
+
+class TransferFormulaDurationTest(unittest.TestCase):
+    def test_formula_number_with_duration_format_becomes_duration(self):
+        column = make_duration_formula_column({
+            'result_type': 'number',
+            'format': 'duration',
+            'duration_format': 'h:mm',
+            'formula': 'dateDif({start}, {end}, "S")',
+        })
+        transfered = transfer_column(column)
+        self.assertEqual(transfered['type'], ColumnTypes.DURATION)
+        self.assertEqual(transfered['data'], {
+            'format': 'duration',
+            'duration_format': 'h:mm',
+        })
+
+    def test_formula_duration_defaults_to_h_mm(self):
+        column = make_duration_formula_column({
+            'result_type': 'number',
+            'format': 'duration',
+        })
+        transfered = transfer_column(column)
+        self.assertEqual(transfered['type'], ColumnTypes.DURATION)
+        self.assertEqual(transfered['data']['duration_format'], 'h:mm')
+
+    def test_formula_duration_keeps_supported_formats(self):
+        for fmt in ('h:mm', 'h:mm:ss'):
+            with self.subTest(fmt=fmt):
+                column = make_duration_formula_column({
+                    'result_type': 'number',
+                    'format': 'duration',
+                    'duration_format': fmt,
+                })
+                transfered = transfer_column(column)
+                self.assertEqual(transfered['type'], ColumnTypes.DURATION)
+                self.assertEqual(transfered['data']['duration_format'], fmt)
+
+    def test_formula_duration_falls_back_for_unsupported_formats(self):
+        for fmt in ('h:mm:ss.s', 'h:mm:ss.ss', 'h:mm:ss.sss'):
+            with self.subTest(fmt=fmt):
+                column = make_duration_formula_column({
+                    'result_type': 'number',
+                    'format': 'duration',
+                    'duration_format': fmt,
+                })
+                transfered = transfer_column(column)
+                self.assertEqual(transfered['type'], ColumnTypes.DURATION)
+                self.assertEqual(transfered['data']['duration_format'], 'h:mm')
+
+    def test_first_column_formula_duration_falls_back_to_number(self):
+        column = make_duration_formula_column({
+            'result_type': 'number',
+            'format': 'duration',
+            'duration_format': 'h:mm',
+            'formula': 'dateDif({start}, {end}, "S")',
+        })
+        transfered = transfer_column(column, is_first_column=True)
+        self.assertEqual(transfered['type'], ColumnTypes.NUMBER)
+        self.assertEqual(transfered['data']['format'], 'number')
+
+    def test_first_column_link_formula_duration_falls_back_to_number(self):
+        column = {
+            'key': 'col1',
+            'name': 'duration',
+            'type': ColumnTypes.LINK_FORMULA,
+            'data': {
+                'result_type': 'number',
+                'format': 'duration',
+                'duration_format': 'h:mm',
+            },
+        }
+        transfered = transfer_column(column, is_first_column=True)
+        self.assertEqual(transfered['type'], ColumnTypes.NUMBER)
+        self.assertEqual(transfered['data']['format'], 'number')
+
+    def test_formula_number_without_duration_stays_number(self):
+        column = make_duration_formula_column({
+            'result_type': 'number',
+            'format': 'percent',
+            'precision': 1,
+        })
+        transfered = transfer_column(column)
+        self.assertEqual(transfered['type'], ColumnTypes.NUMBER)
+        self.assertEqual(transfered['data']['format'], 'percent')
+
+    def test_link_formula_duration_becomes_duration(self):
+        column = {
+            'key': 'col1',
+            'name': 'duration',
+            'type': ColumnTypes.LINK_FORMULA,
+            'data': {
+                'result_type': 'number',
+                'format': 'duration',
+                'duration_format': 'h:mm:ss',
+            },
+        }
+        transfered = transfer_column(column)
+        self.assertEqual(transfered['type'], ColumnTypes.DURATION)
+        self.assertEqual(transfered['data'], {
+            'format': 'duration',
+            'duration_format': 'h:mm:ss',
+        })
+
+    def test_duration_column_falls_back_for_unsupported_format(self):
+        column = {
+            'key': 'col1',
+            'name': 'duration',
+            'type': ColumnTypes.DURATION,
+            'data': {
+                'format': 'duration',
+                'duration_format': 'h:mm:ss.sss',
+            },
+        }
+        transfered = transfer_column(column)
+        self.assertEqual(transfered['type'], ColumnTypes.DURATION)
+        self.assertEqual(transfered['data']['duration_format'], 'h:mm')
+
+    def test_first_column_duration_column_falls_back_to_number(self):
+        column = {
+            'key': 'col1',
+            'name': 'duration',
+            'type': ColumnTypes.DURATION,
+            'data': {
+                'format': 'duration',
+                'duration_format': 'h:mm',
+            },
+        }
+        transfered = transfer_column(column, is_first_column=True)
+        self.assertEqual(transfered['type'], ColumnTypes.NUMBER)
+        self.assertEqual(transfered['data']['format'], 'number')
+
+
+class SyncExistingColumnTest(unittest.TestCase):
+    def test_repairs_existing_number_column_to_duration(self):
+        src_columns = [make_duration_formula_column({
+            'result_type': 'number',
+            'format': 'duration',
+            'duration_format': 'h:mm',
+        })]
+        # Destination column created by the old buggy conversion.
+        dst_columns = [{
+            'key': 'col1',
+            'name': 'duration',
+            'type': ColumnTypes.NUMBER,
+            'data': {'format': 'number'},
+        }]
+        to_be_updated, to_be_appended, to_be_kept, error = generate_synced_columns(
+            src_columns, dst_columns)
+        self.assertIsNone(error)
+        self.assertEqual(to_be_appended, [])
+        self.assertEqual(to_be_kept, [])
+        self.assertEqual(len(to_be_updated), 1)
+        updated = to_be_updated[0]
+        self.assertEqual(updated['type'], ColumnTypes.DURATION)
+        self.assertEqual(updated['data'], {
+            'format': 'duration',
+            'duration_format': 'h:mm',
+        })
+
+    def test_duration_column_with_same_format_needs_no_update(self):
+        column = {
+            'key': 'col1',
+            'name': 'duration',
+            'type': ColumnTypes.DURATION,
+            'data': {'format': 'duration', 'duration_format': 'h:mm'},
+        }
+        self.assertFalse(is_column_need_update(column, deepcopy(column)))
+
+    def test_generate_synced_columns_uses_first_column_key(self):
+        src_first = make_duration_formula_column({
+            'result_type': 'number',
+            'format': 'duration',
+            'duration_format': 'h:mm',
+        })
+        src_first['key'] = 'first'
+        src_second = make_duration_formula_column({
+            'result_type': 'number',
+            'format': 'duration',
+            'duration_format': 'h:mm',
+        })
+        src_second['key'] = 'second'
+        src_second['name'] = 'duration2'
+        to_be_updated, to_be_appended, to_be_kept, error = generate_synced_columns(
+            [src_first, src_second], first_column_key='first')
+        self.assertIsNone(error)
+        self.assertEqual(to_be_updated, None)
+        self.assertEqual(len(to_be_appended), 2)
+        self.assertEqual(to_be_appended[0]['type'], ColumnTypes.NUMBER)
+        self.assertEqual(to_be_appended[0]['data']['format'], 'number')
+        self.assertEqual(to_be_appended[1]['type'], ColumnTypes.DURATION)
+        self.assertEqual(to_be_appended[1]['data']['duration_format'], 'h:mm')
 
 
 if __name__ == '__main__':

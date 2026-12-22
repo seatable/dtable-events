@@ -32,7 +32,7 @@ DATA_NEED_KEY_VALUES = {
     }],
     ColumnTypes.DURATION: [{
         'name': 'duration_format',
-        'optional_params': ['h:mm', 'h:mm:ss'],
+        'optional_params': ['h:mm', 'h:mm:ss', 'h:mm:ss.s', 'h:mm:ss.ss', 'h:mm:ss.sss'],
         'default': 'h:mm'
     }, {
         'name': 'format',
@@ -236,16 +236,23 @@ def transfer_column(src_column):
                 'format': data.get('format', 'YYYY-MM-DD')
             }
         elif result_type == 'number':
-            column['type'] = ColumnTypes.NUMBER
-            column['data'] = {
-                'format': data.get('format', 'number'),
-                'precision': data.get('precision', 2),
-                'enable_precision': data.get('enable_precision', False),
-                'enable_fill_default_value': data.get('enable_fill_default_value', False),
-                'decimal': data.get('decimal', 'dot'),
-                'thousands': data.get('thousands', 'no'),
-                'currency_symbol': data.get('currency_symbol')
-            }
+            if data.get('format') == 'duration':
+                column['type'] = ColumnTypes.DURATION
+                column['data'] = {
+                    'format': 'duration',
+                    'duration_format': data.get('duration_format') or 'h:mm'
+                }
+            else:
+                column['type'] = ColumnTypes.NUMBER
+                column['data'] = {
+                    'format': data.get('format', 'number'),
+                    'precision': data.get('precision', 2),
+                    'enable_precision': data.get('enable_precision', False),
+                    'enable_fill_default_value': data.get('enable_fill_default_value', False),
+                    'decimal': data.get('decimal', 'dot'),
+                    'thousands': data.get('thousands', 'no'),
+                    'currency_symbol': data.get('currency_symbol')
+                }
             column = fix_column_data(column)
         elif result_type == 'bool':
             column['type'] = ColumnTypes.CHECKBOX
@@ -262,16 +269,24 @@ def transfer_column(src_column):
         data = src_column.get('data') or {}
         result_type = data.get('result_type', 'string')
         if result_type == 'number':
-            column['type'] = ColumnTypes.NUMBER
-            column['data'] = {
-                'format': data.get('format', 'number'),
-                'precision': data.get('precision', 2),
-                'enable_precision': data.get('enable_precision', False),
-                'enable_fill_default_value': data.get('enable_fill_default_value', False),
-                'decimal': data.get('decimal', 'dot'),
-                'thousands': data.get('thousands', 'no'),
-                'currency_symbol': data.get('currency_symbol')
-            }
+            if data.get('format') == 'duration':
+                column['type'] = ColumnTypes.DURATION
+                column['data'] = {
+                    'format': 'duration',
+                    'duration_format': data.get('duration_format') or 'h:mm'
+                }
+                column = fix_column_data(column)
+            else:
+                column['type'] = ColumnTypes.NUMBER
+                column['data'] = {
+                    'format': data.get('format', 'number'),
+                    'precision': data.get('precision', 2),
+                    'enable_precision': data.get('enable_precision', False),
+                    'enable_fill_default_value': data.get('enable_fill_default_value', False),
+                    'decimal': data.get('decimal', 'dot'),
+                    'thousands': data.get('thousands', 'no'),
+                    'currency_symbol': data.get('currency_symbol')
+                }
         elif result_type == 'string':
             column['type'] = ColumnTypes.TEXT
             column['data'] = None
