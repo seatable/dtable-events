@@ -203,7 +203,7 @@ def transfer_link_formula_array_column(column, array_type, array_data):
     return column
 
 
-def transfer_column(src_column):
+def transfer_column(src_column, is_first_column=False):
     """
     transfer origin column to new target column
     """
@@ -236,16 +236,23 @@ def transfer_column(src_column):
                 'format': data.get('format', 'YYYY-MM-DD')
             }
         elif result_type == 'number':
-            column['type'] = ColumnTypes.NUMBER
-            column['data'] = {
-                'format': data.get('format', 'number'),
-                'precision': data.get('precision', 2),
-                'enable_precision': data.get('enable_precision', False),
-                'enable_fill_default_value': data.get('enable_fill_default_value', False),
-                'decimal': data.get('decimal', 'dot'),
-                'thousands': data.get('thousands', 'no'),
-                'currency_symbol': data.get('currency_symbol')
-            }
+            if data.get('format') == 'duration':
+                column['type'] = ColumnTypes.DURATION
+                column['data'] = {
+                    'format': 'duration',
+                    'duration_format': data.get('duration_format') or 'h:mm'
+                }
+            else:
+                column['type'] = ColumnTypes.NUMBER
+                column['data'] = {
+                    'format': data.get('format', 'number'),
+                    'precision': data.get('precision', 2),
+                    'enable_precision': data.get('enable_precision', False),
+                    'enable_fill_default_value': data.get('enable_fill_default_value', False),
+                    'decimal': data.get('decimal', 'dot'),
+                    'thousands': data.get('thousands', 'no'),
+                    'currency_symbol': data.get('currency_symbol')
+                }
             column = fix_column_data(column)
         elif result_type == 'bool':
             column['type'] = ColumnTypes.CHECKBOX
@@ -262,16 +269,24 @@ def transfer_column(src_column):
         data = src_column.get('data') or {}
         result_type = data.get('result_type', 'string')
         if result_type == 'number':
-            column['type'] = ColumnTypes.NUMBER
-            column['data'] = {
-                'format': data.get('format', 'number'),
-                'precision': data.get('precision', 2),
-                'enable_precision': data.get('enable_precision', False),
-                'enable_fill_default_value': data.get('enable_fill_default_value', False),
-                'decimal': data.get('decimal', 'dot'),
-                'thousands': data.get('thousands', 'no'),
-                'currency_symbol': data.get('currency_symbol')
-            }
+            if data.get('format') == 'duration':
+                column['type'] = ColumnTypes.DURATION
+                column['data'] = {
+                    'format': 'duration',
+                    'duration_format': data.get('duration_format') or 'h:mm'
+                }
+                column = fix_column_data(column)
+            else:
+                column['type'] = ColumnTypes.NUMBER
+                column['data'] = {
+                    'format': data.get('format', 'number'),
+                    'precision': data.get('precision', 2),
+                    'enable_precision': data.get('enable_precision', False),
+                    'enable_fill_default_value': data.get('enable_fill_default_value', False),
+                    'decimal': data.get('decimal', 'dot'),
+                    'thousands': data.get('thousands', 'no'),
+                    'currency_symbol': data.get('currency_symbol')
+                }
         elif result_type == 'string':
             column['type'] = ColumnTypes.TEXT
             column['data'] = None
@@ -290,6 +305,19 @@ def transfer_column(src_column):
         else:
             column['type'] = ColumnTypes.TEXT
             column['data'] = None
+    # first column does not support duration type in dtable-server, fall back to number
+    if is_first_column and column.get('type') == ColumnTypes.DURATION:
+        column['type'] = ColumnTypes.NUMBER
+        column['data'] = {
+            'format': 'number',
+            'precision': 2,
+            'enable_precision': False,
+            'enable_fill_default_value': False,
+            'decimal': 'dot',
+            'thousands': 'no',
+            'currency_symbol': None
+        }
+        column = fix_column_data(column)
     return column
 
 
@@ -357,14 +385,15 @@ def is_column_need_update(col, dst_col):
     return True
 
 
-def generate_synced_columns(src_columns, dst_columns=None):
+def generate_synced_columns(src_columns, dst_columns=None, first_column_key=None):
     """
     generate synced columns
     return: to_be_updated_columns -> list or None, to_be_appended_columns -> list or None, error_msg -> str or None
     """
     transfered_columns = []
     for col in src_columns:
-        new_col = transfer_column(col)
+        is_first_column = first_column_key is not None and col.get('key') == first_column_key
+        new_col = transfer_column(col, is_first_column=is_first_column)
         if new_col:
             transfered_columns.append(new_col)
     if not dst_columns:
@@ -1083,7 +1112,10 @@ def _import_sync_CDS(context):
         (dataset_data or {}).get('columns_metadata'),
     )
 
-    to_be_updated_columns, to_be_appended_columns, to_be_kept_columns, error = generate_synced_columns(src_columns, dst_columns=dst_columns)
+    src_table_columns = src_table.get('columns') or []
+    first_column_key = src_table_columns[0].get('key') if src_table_columns else None
+    to_be_updated_columns, to_be_appended_columns, to_be_kept_columns, error = generate_synced_columns(
+        src_columns, dst_columns=dst_columns, first_column_key=first_column_key)
     if error:
         return {
             'dst_table_id': None,
