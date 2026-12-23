@@ -70,19 +70,19 @@ def get_daily_active_users(session, date_day, start, count):
     return active_users, total_count
 
 
-def save_email_sending_records(session, username, host, success):
+def save_email_sending_records(session, username, host, success, dtable_uuid=None):
     timestamp = datetime.utcnow()
 
-    new_log = EmailSendingLog(username, timestamp, host, success)
+    new_log = EmailSendingLog(username, timestamp, host, success, dtable_uuid=dtable_uuid)
     session.add(new_log)
     session.commit()
 
 
-def batch_save_email_sending_records(session, username, host, send_state_list):
+def batch_save_email_sending_records(session, username, host, send_state_list, dtable_uuid=None):
     timestamp = datetime.utcnow()
     session.execute(
         insert(EmailSendingLog),
-        [{"username": username, "timestamp": timestamp, "host": host, "success": send_state}
+        [{"username": username, "timestamp": timestamp, "host": host, "success": send_state, "dtable_uuid": dtable_uuid}
          for send_state in send_state_list]
     )
     session.commit()
