@@ -55,9 +55,12 @@ FUNCTION_NAMES = {
     'transfer_column',
     'is_column_need_update',
     'generate_synced_columns',
+    'normalize_date_cell_value',
     'get_link_formula_converted_cell_value',
     'get_converted_cell_value',
     'get_converted_cell_value_with_check',
+    'is_equal',
+    'generate_single_row',
 }
 
 CONSTANT_NAMES = {
@@ -96,8 +99,11 @@ merge_src_columns_with_db_metadata = _FUNCS['merge_src_columns_with_db_metadata'
 transfer_column = _FUNCS['transfer_column']
 is_column_need_update = _FUNCS['is_column_need_update']
 generate_synced_columns = _FUNCS['generate_synced_columns']
+normalize_date_cell_value = _FUNCS['normalize_date_cell_value']
 get_converted_cell_value = _FUNCS['get_converted_cell_value']
 get_converted_cell_value_with_check = _FUNCS['get_converted_cell_value_with_check']
+is_equal = _FUNCS['is_equal']
+generate_single_row = _FUNCS['generate_single_row']
 
 
 OPTIONS = [
@@ -569,6 +575,105 @@ class SyncExistingColumnTest(unittest.TestCase):
         self.assertEqual(to_be_appended[0]['data']['format'], 'number')
         self.assertEqual(to_be_appended[1]['type'], ColumnTypes.DURATION)
         self.assertEqual(to_be_appended[1]['data']['duration_format'], 'h:mm')
+
+
+class DateConversionTest(unittest.TestCase):
+    def make_date_column(self, data_format):
+        return {
+            'key': 'd1',
+            'name': 'date',
+            'type': ColumnTypes.DATE,
+            'data': {'format': data_format},
+        }
+
+    def test_normalizes_iso_dates_without_timezone_conversion(self):
+        cases = [
+            ('1960-10-14T00:00:00+08:00', 'YYYY-MM-DD', '1960-10-14'),
+            ('1960-10-14T00:00:00+01:00', 'YYYY-MM-DD', '1960-10-14'),
+            ('2025-07-15T13:20:00+02:00', 'YYYY-MM-DD HH:mm', '2025-07-15 13:20'),
+            ('2025-01-15T00:00:00Z', 'YYYY-MM-DD HH:mm', '2025-01-15 00:00'),
+            ('2025-01-15T00:00:00+08:00', 'DD.MM.YYYY HH:mm', '2025-01-15 00:00'),
+            ('2025-01-15T00:00:00+08:00', 'M/D/YYYY HH:mm', '2025-01-15 00:00'),
+        ]
+        for raw_value, data_format, expected in cases:
+            with self.subTest(raw_value=raw_value, data_format=data_format):
+                column = self.make_date_column(data_format)
+                self.assertEqual(
+                    normalize_date_cell_value(raw_value, column), expected)
+
+    def test_keeps_clean_and_invalid_date_values(self):
+        column = self.make_date_column('YYYY-MM-DD')
+        for value in ('2025-01-15', None, '', 'not-a-date'):
+            with self.subTest(value=value):
+                self.assertEqual(normalize_date_cell_value(value, column), value)
+
+    def test_date_column_conversion_returns_clean_value(self):
+        src_col = self.make_date_column('YYYY-MM-DD')
+        dst_col = transfer_column(src_col)
+        value, invalid_info = get_converted_cell_value_with_check(
+            '1960-10-14T00:00:00+08:00', dst_col, src_col)
+        self.assertEqual(value, '1960-10-14')
+        self.assertIsNone(invalid_info)
+
+    def test_formula_date_conversion_returns_clean_value(self):
+        cases = [
+            ('YYYY-MM-DD', '1960-10-14T00:00:00+08:00', '1960-10-14'),
+            ('YYYY-MM-DD HH:mm', '1960-10-14T12:30:00+08:00', '1960-10-14 12:30'),
+        ]
+        for data_format, raw_value, expected in cases:
+            with self.subTest(data_format=data_format):
+                src_col = make_formula_column(
+                    'formula-date', 'formula', 'date', format=data_format)
+                dst_col = transfer_column(src_col)
+                value, invalid_info = get_converted_cell_value_with_check(
+                    raw_value, dst_col, src_col)
+                self.assertEqual(value, expected)
+                self.assertIsNone(invalid_info)
+
+    def test_link_formula_date_preserves_time_for_all_time_formats(self):
+        src_col = {
+            'key': 'lf1',
+            'name': 'link-formula-date',
+            'type': ColumnTypes.LINK_FORMULA,
+            'data': {
+                'result_type': 'array',
+                'array_type': 'date',
+                'array_data': {'format': 'DD.MM.YYYY HH:mm'},
+            },
+        }
+        dst_col = transfer_column(src_col)
+        value, invalid_info = get_converted_cell_value_with_check(
+            ['2025-07-15T13:20:00+02:00'], dst_col, src_col)
+        self.assertEqual(value, '2025-07-15 13:20')
+        self.assertIsNone(invalid_info)
+
+    def test_sync_does_not_repeat_update_for_equivalent_date_values(self):
+        src_col = make_formula_column(
+            'formula-date', 'formula', 'date', format='YYYY-MM-DD')
+        dst_col = transfer_column(src_col)
+        src_row = {'_id': 'row1', 'f1': '1960-10-14T00:00:00+08:00'}
+        dst_row = {'_id': 'row1', 'f1': '1960-10-14T00:00:00+08:00'}
+
+        update_row, _ = generate_single_row(
+            src_row, [src_col], {'f1': dst_col}, dst_row=dst_row)
+        self.assertEqual(update_row, {})
+
+    def test_sync_updates_destination_when_date_changes(self):
+        src_col = self.make_date_column('YYYY-MM-DD')
+        dst_col = transfer_column(src_col)
+        src_row = {'_id': 'row1', 'd1': '2025-01-16T00:00:00+08:00'}
+        dst_row = {'_id': 'row1', 'd1': '2025-01-15T00:00:00+08:00'}
+
+        update_row, _ = generate_single_row(
+            src_row, [src_col], {'d1': dst_col}, dst_row=dst_row)
+        self.assertEqual(update_row, {'d1': '2025-01-16'})
+
+    def test_date_comparison_ignores_floating_timezone_suffix(self):
+        column = self.make_date_column('YYYY-MM-DD')
+        self.assertTrue(is_equal(
+            normalize_date_cell_value('1960-10-14T00:00:00+08:00', column),
+            normalize_date_cell_value('1960-10-14', column),
+            ColumnTypes.DATE))
 
 
 if __name__ == '__main__':
