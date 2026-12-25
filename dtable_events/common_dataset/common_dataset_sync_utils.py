@@ -466,6 +466,19 @@ def generate_synced_rows(dtable_db_rows, src_columns, synced_columns, rows_inval
     return to_be_updated_rows, to_be_appended_rows
 
 
+def normalize_date_cell_value(value, transfered_column):
+    if not isinstance(value, str) or not value:
+        return value
+    try:
+        parsed_date = parser.isoparse(value)
+    except (TypeError, ValueError):
+        return value
+    data_format = (transfered_column.get('data') or {}).get('format') or 'YYYY-MM-DD'
+    if 'HH:mm' in data_format:
+        return parsed_date.strftime('%Y-%m-%d %H:%M')
+    return parsed_date.strftime('%Y-%m-%d')
+
+
 def get_link_formula_converted_cell_value(transfered_column, dtable_db_cell_value, src_col_type):
     transfered_type = transfered_column.get('type')
     if not isinstance(dtable_db_cell_value, list):
@@ -519,18 +532,7 @@ def get_link_formula_converted_cell_value(transfered_column, dtable_db_cell_valu
                 return sorted(list(set(dtable_db_cell_value)))
     elif transfered_type == ColumnTypes.DATE:
         if dtable_db_cell_value:
-            try:
-                value = parser.isoparse(dtable_db_cell_value[0])
-            except:
-                pass
-            else:
-                data_format = transfered_column.get('data', {}).get('format')
-                if data_format == 'YYYY-MM-DD':
-                    return value.strftime('%Y-%m-%d')
-                elif data_format == 'YYYY-MM-DD HH:mm':
-                    return value.strftime('%Y-%m-%d %H:%M')
-                else:
-                    return value.strftime('%Y-%m-%d')
+            return normalize_date_cell_value(dtable_db_cell_value[0], transfered_column)
     elif transfered_type == ColumnTypes.DEPARTMENT_SINGLE_SELECT:
         if dtable_db_cell_value:
             try:
@@ -713,6 +715,8 @@ def get_converted_cell_value_with_check(dtable_db_cell_value, transfered_column,
             'invalid_type': 'cell_type_invalid',
         }
     column_type = transfered_column.get('type', ColumnTypes.TEXT)
+    if column_type == ColumnTypes.DATE:
+        value = normalize_date_cell_value(value, transfered_column)
     invalid_cell_info = None
     if column_type not in EXPECT_VALUE_TYPES:
         invalid_cell_info = {
@@ -833,7 +837,10 @@ def generate_single_row(dtable_db_row, src_columns, transfered_columns_dict, dst
         if invalid_cell_info:
             invalid_cell_infos.append(invalid_cell_info)
         if op_type == 'update':
-            if not is_equal(dst_row.get(col_key), converted_cell_value, transfered_column['type']):
+            dst_cell_value = dst_row.get(col_key)
+            if transfered_column['type'] == ColumnTypes.DATE:
+                dst_cell_value = normalize_date_cell_value(dst_cell_value, transfered_column)
+            if not is_equal(dst_cell_value, converted_cell_value, transfered_column['type']):
                 dataset_row[col_key] = converted_cell_value
         else:
             dataset_row[col_key] = converted_cell_value
