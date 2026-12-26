@@ -130,14 +130,14 @@ class _SendEmailBaseClass(ABC):
     
     def _save_send_email_record(self, host, success):
         try:
-            save_email_sending_records(self.db_session, self.operator, host, success)
+            save_email_sending_records(self.db_session, self.operator, host, success, dtable_uuid=self.dtable_uuid)
         except Exception as e:
             dtable_message_logger.warning(
                 'Email sending log record error: %s' % e)
             
     def _save_batch_send_email_record(self, host, send_state_list):
         try:
-            batch_save_email_sending_records(self.db_session, self.operator, host, send_state_list)
+            batch_save_email_sending_records(self.db_session, self.operator, host, send_state_list, dtable_uuid=self.dtable_uuid)
         except Exception as e:
             dtable_message_logger.warning('Batch save email sending log error: %s' % e)
 
@@ -149,7 +149,7 @@ class _SendEmailBaseClass(ABC):
 
 class SMTPSendEmail(_SendEmailBaseClass):
 
-    def __init__(self, db_session, account_id, detail, operator):
+    def __init__(self, db_session, account_id, detail, operator, dtable_uuid=None):
         self.db_session = db_session
         self.account_id = account_id
         self.email_host = detail.get('email_host')
@@ -159,6 +159,7 @@ class SMTPSendEmail(_SendEmailBaseClass):
         self.sender_name = detail.get('sender_name', '')
         self.sender_email = detail.get('sender_email')
         self.operator = operator
+        self.dtable_uuid = dtable_uuid
 
         if not all([self.email_host,  self.email_port, self.host_user, self.password]):
             dtable_message_logger.exception('Third party account %s is invalid.' % self.account_id)
@@ -245,7 +246,7 @@ class SMTPSendEmail(_SendEmailBaseClass):
 
 class _ThirdpartyAPISendEmail(_SendEmailBaseClass):
 
-    def __init__(self, db_session, account_id, detail, operator):
+    def __init__(self, db_session, account_id, detail, operator, dtable_uuid=None):
         self.account_id = account_id
         self.detail = detail
         self.db_session = db_session
@@ -259,6 +260,7 @@ class _ThirdpartyAPISendEmail(_SendEmailBaseClass):
         self.token_url = detail.get('token_url')
         self.scopes = detail.get('scopes')
         self.operator = operator
+        self.dtable_uuid = dtable_uuid
 
         if not all([self.client_id,  self.client_secret, self.refresh_token, self.token_url, self.scopes, self.operator]):
             dtable_message_logger.exception('Third party account %s is invalid.' % self.account_id)
@@ -365,8 +367,8 @@ class _ThirdpartyAPISendEmail(_SendEmailBaseClass):
 class GoogleAPISendEmail(_ThirdpartyAPISendEmail):
     EMAIL_SENDING_ENDPOINT = 'https://gmail.googleapis.com/upload/gmail/v1/users/me/messages/send?uploadType=multipart'
 
-    def __init__(self, db_session, account_id, detail, operator):
-        super().__init__(db_session, account_id, detail, operator)
+    def __init__(self, db_session, account_id, detail, operator, dtable_uuid=None):
+        super().__init__(db_session, account_id, detail, operator, dtable_uuid=dtable_uuid)
 
     def _on_sending_email(self, msg_obj):
         msg_string = msg_obj.as_string()
@@ -381,8 +383,8 @@ class GoogleAPISendEmail(_ThirdpartyAPISendEmail):
 class MicrosoftAPISendEmail(_ThirdpartyAPISendEmail):
     EMAIL_SENDING_ENDPOINT = 'https://graph.microsoft.com/v1.0/me/sendMail'
 
-    def __init__(self, db_session, account_id, detail, operator):
-        super().__init__(db_session, account_id, detail, operator)
+    def __init__(self, db_session, account_id, detail, operator, dtable_uuid=None):
+        super().__init__(db_session, account_id, detail, operator, dtable_uuid=dtable_uuid)
 
     def _on_sending_email(self, msg_obj):
         msg_bytes = msg_obj.as_bytes()
@@ -416,14 +418,15 @@ class EmailSender:
             dtable_message_logger.exception('Third party account %s is invalid.' % self.account_id)
             raise ThirdPartyAccountInvalid()
 
+        dtable_uuid = account_info.get('dtable_uuid')
         self.email_provider = detail.get('email_provider', 'GeneralEmailProvider')
 
         if self.email_provider == 'GeneralEmailProvider':
-            self.sender = SMTPSendEmail(self.db_session, self.account_id, detail, self.operator)
+            self.sender = SMTPSendEmail(self.db_session, self.account_id, detail, self.operator, dtable_uuid=dtable_uuid)
         elif self.email_provider == 'Gmail':
-            self.sender = GoogleAPISendEmail(self.db_session, self.account_id, detail, self.operator)
+            self.sender = GoogleAPISendEmail(self.db_session, self.account_id, detail, self.operator, dtable_uuid=dtable_uuid)
         elif self.email_provider in ('Microsoft', 'Outlook'):
-            self.sender = MicrosoftAPISendEmail(self.db_session, self.account_id, detail, self.operator)
+            self.sender = MicrosoftAPISendEmail(self.db_session, self.account_id, detail, self.operator, dtable_uuid=dtable_uuid)
         else:
             dtable_message_logger.exception(f'Invalid third party account type: account_id: {self.account_id} account type: {self.email_provider}')
             raise ThirdPartyAccountInvalid()

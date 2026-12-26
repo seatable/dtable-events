@@ -30,10 +30,12 @@ class EmailSendingLog(Base):
     timestamp = mapped_column(DateTime, nullable=False, index=True)
     host = mapped_column(String(length=255), nullable=False)
     success = mapped_column(Boolean, nullable=False, default=False)
+    dtable_uuid = mapped_column(String(length=36), nullable=True)
 
-    def __init__(self, username, timestamp, host, success):
+    def __init__(self, username, timestamp, host, success, dtable_uuid=None):
         super().__init__()
         self.username = username
         self.timestamp = timestamp
         self.host = host
         self.success = success
+        self.dtable_uuid = dtable_uuid
