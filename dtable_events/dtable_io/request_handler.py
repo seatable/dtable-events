@@ -1269,6 +1269,49 @@ def add_seadb_export_task():
     return make_response(({'task_id': task_id}, 200))
 
 
+@app.route('/add-import-seadb-excel-task', methods=['POST'])
+def add_seadb_import_task():
+    is_valid, error = check_auth_token(request)
+    if not is_valid:
+        return make_response((error, 403))
+
+    payload = request.get_json(silent=True)
+    if not isinstance(payload, dict):
+        return make_response(('Invalid import payload.', 400))
+    text_fields = ('database_uuid', 'file_id', 'username', 'table_id', 'table_name', 'write_token', 'timezone')
+    if not all(isinstance(payload.get(key), str) and payload[key] for key in text_fields):
+        return make_response(('Invalid import payload.', 400))
+    if not isinstance(payload.get('columns'), list) or not isinstance(payload.get('match_keys'), list):
+        return make_response(('Invalid import payload.', 400))
+    if type(payload.get('can_add_rows')) is not bool:
+        return make_response(('Invalid import payload.', 400))
+    if payload.get('action', 'import') not in ('preview', 'check', 'import') or payload.get('file_type', 'xlsx') not in ('xlsx', 'csv'):
+        return make_response(('Invalid import payload.', 400))
+    if any(not is_plain_file_name(payload[key]) for key in ('database_uuid', 'file_id')):
+        return make_response(('Invalid import payload.', 400))
+    try:
+        task_id = seadb_task_manager.add_import_task(payload)
+    except queue.Full:
+        return make_response(('Import queue is full.', 503))
+    except Exception:
+        dtable_io_logger.exception('Could not create ScaleDB import task')
+        return make_response(('Could not create import task.', 500))
+    return make_response(({'task_id': task_id}, 200))
+
+
+@app.route('/query-seadb-import-status', methods=['GET'])
+def query_seadb_import_status():
+    is_valid, error = check_auth_token(request)
+    if not is_valid:
+        return make_response((error, 403))
+    task_id = request.args.get('task_id')
+    state = seadb_task_manager.query_import_status(task_id, request.args.get('database_uuid'), request.args.get('username'))
+    if state is None:
+        return make_response(('task_id invalid.', 400))
+    is_finished, result = state
+    return make_response(({'is_finished': is_finished, 'result': result}, 200))
+
+
 @app.route('/query-seadb-export-status', methods=['GET'])
 def query_seadb_export_status():
     is_valid, error = check_auth_token(request)
