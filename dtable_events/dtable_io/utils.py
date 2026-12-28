@@ -47,6 +47,43 @@ SDOC_IMAGES_DIR = '/images/'
 DOCUMENT_PLUGIN_FILE_RELATIVE_PATH = 'files/plugins/document'
 DOCUMENT_CONFIG_FILE_NAME = 'documents.json'
 
+# sub dirs of external-apps that contain user-uploaded files instead of app content
+EXTERNAL_APPS_USER_DIRS = {'images', 'files', 'form_long_text_image'}
+# asset paths (relative to /asset/<dtable_uuid>) required by the base runtime;
+# these are always exported, even when user assets are ignored.
+RUNTIME_ASSET_ROOTS = (
+    'scripts', 'page-design', 'external-apps', DOCUMENT_PLUGIN_FILE_RELATIVE_PATH,
+    'custom/plugin-whiteboard',
+)
+
+
+def is_runtime_asset_path(rel_path):
+    """Check whether an asset path should be kept when user assets are ignored.
+
+    ``rel_path`` is relative to ``/asset/<dtable_uuid>``. Runtime roots are kept,
+    ancestors of runtime roots are kept so the recursive walk can reach them, and
+    everything else (user-uploaded files) is dropped.
+    """
+    rel_path = (rel_path or '').strip('/')
+    if not rel_path:
+        return True
+
+    for root in RUNTIME_ASSET_ROOTS:
+        if rel_path == root or rel_path.startswith(root + '/'):
+            if root == 'external-apps':
+                parts = rel_path.split('/')
+                if len(parts) >= 2 and parts[1] in EXTERNAL_APPS_USER_DIRS:
+                    return False
+            return True
+
+    # keep ancestors such as 'files' and 'files/plugins' of 'files/plugins/document'
+    for root in RUNTIME_ASSET_ROOTS:
+        if root.startswith(rel_path + '/'):
+            return True
+
+    return False
+
+
 def gen_inner_file_get_url(token, filename):
     return '%s/files/%s/%s' % (INNER_FILE_SERVER_ROOT, token,
                                urlquote(filename))
@@ -200,16 +237,18 @@ def prepare_dtable_json_from_memory(workspace_id, dtable_uuid, username, path):
     with open(os.path.join(path, 'content.json'), 'wb') as f:
         f.write(content_json)
 
-def prepare_asset_files_download(username, repo_id, dtable_uuid, asset_dir_id, path, task_id):
+def prepare_asset_files_download(username, repo_id, dtable_uuid, asset_dir_id, path, task_id, include_user_assets=True):
     from dtable_events.dtable_io import dtable_io_logger, add_task_id_to_log
 
     export_asset_path = os.path.join(path, 'asset')
-    def download_assets_files_recursively(username, repo_id, dtable_uuid, asset_dir_id, task_id, base_path=None):
+    def download_assets_files_recursively(username, repo_id, dtable_uuid, asset_dir_id, task_id, base_path=None, rel_path=''):
         """
         Recursively download asset directory.
         1. Walk through directory entries via file server API
         2. For each file, download individually; on error, skip
         3. Skip files that already exist if resumeable_export is True
+        4. When ``include_user_assets`` is False only base runtime assets are
+           kept (scripts, page design, app pages and documents).
         """
         if base_path is None:
             base_path = export_asset_path
@@ -230,12 +269,16 @@ def prepare_asset_files_download(username, repo_id, dtable_uuid, asset_dir_id, p
         for entry in entries:
             file_name = entry.obj_name
             obj_id = entry.obj_id
+            entry_rel_path = posixpath.join(rel_path, file_name) if rel_path else file_name
             path = os.path.join(base_path, file_name)
+
+            if not include_user_assets and not is_runtime_asset_path(entry_rel_path):
+                continue
 
             if stat.S_ISDIR(entry.mode):
                 # recurse into subdir
                 download_assets_files_recursively(username, repo_id, dtable_uuid, obj_id, task_id,
-                                            base_path=path)
+                                            base_path=path, rel_path=entry_rel_path)
             else:
                 # skip if already downloaded 
                 if os.path.exists(path):
@@ -351,6 +394,25 @@ def copy_src_forms_to_json(dtable_uuid, tmp_file_path, db_session):
         # os.makedirs(os.path.join(tmp_file_path, 'forms.json'))
         with open(os.path.join(tmp_file_path, 'forms.json'), 'w+') as fp:
             fp.write(json.dumps(src_forms_json))
+
+
+def copy_src_notification_rules_to_json(dtable_uuid, tmp_file_path, db_session):
+    if not db_session:
+        return
+    sql = """SELECT `run_condition`, `trigger`, `action`, `is_valid` FROM dtable_notification_rules WHERE dtable_uuid=:dtable_uuid"""
+    src_notification_rules = db_session.execute(text(sql), {'dtable_uuid': uuid_str_to_32_chars(dtable_uuid)})
+    notification_rules = []
+    for src_notification_rule in src_notification_rules:
+        if not src_notification_rule.is_valid:
+            continue
+        notification_rules.append({
+            'run_condition': src_notification_rule.run_condition,
+            'trigger': src_notification_rule.trigger,
+            'action': src_notification_rule.action,
+        })
+    if notification_rules:
+        with open(os.path.join(tmp_file_path, 'notification_rules.json'), 'w+') as fp:
+            fp.write(json.dumps(notification_rules))
 
 
 def copy_src_auto_rules_to_json(dtable_uuid, tmp_file_path, db_session):
@@ -1132,6 +1194,39 @@ def create_auto_rules_from_src_dtable(username, workspace_id, repo_id, owner, or
                 sql = '''INSERT INTO dtable_automation_rules_navigation(`dtable_uuid`, `detail`) VALUES (:dtable_uuid, :detail)'''
                 db_session.execute(text(sql), {'dtable_uuid': uuid_str_to_32_chars(dtable_uuid), 'detail': json.dumps(nav_detail)})
                 db_session.commit()
+
+
+def create_notification_rules_from_src_dtable(username, dtable_uuid, path, db_session):
+    if not db_session:
+        return
+    notification_rules_json_path = os.path.join(path, 'notification_rules.json')
+    if not os.path.exists(notification_rules_json_path):
+        return
+
+    sql = "SELECT COUNT(1) as count FROM dtable_notification_rules WHERE dtable_uuid=:dtable_uuid"
+    result = db_session.execute(text(sql), {'dtable_uuid': uuid_str_to_32_chars(dtable_uuid)}).fetchone()
+    if result.count > 0:
+        return
+
+    with open(notification_rules_json_path, 'r') as fp:
+        notification_rules = json.load(fp)
+
+    insert_sql = """INSERT INTO `dtable_notification_rules`
+        (`dtable_uuid`, `run_condition`, `trigger`, `action`, `creator`, `ctime`, `last_trigger_time`, `is_valid`)
+        VALUES (:dtable_uuid, :run_condition, :trigger, :action, :creator, :ctime, NULL, 1)"""
+    now = datetime.datetime.utcnow()
+    for notification_rule in notification_rules:
+        if ('run_condition' not in notification_rule) or ('trigger' not in notification_rule) or ('action' not in notification_rule):
+            continue
+        db_session.execute(text(insert_sql), {
+            'dtable_uuid': uuid_str_to_32_chars(dtable_uuid),
+            'run_condition': notification_rule['run_condition'],
+            'trigger': notification_rule['trigger'],
+            'action': notification_rule['action'],
+            'creator': username,
+            'ctime': now,
+        })
+    db_session.commit()
 
 
 def create_workflows_from_src_dtable(username, workspace_id, repo_id, dtable_uuid, owner, org_id, old_new_workflow_token_dict, path, db_session):
@@ -2137,3 +2232,106 @@ def save_documents_config(repo_id, dtable_uuid, username, documents_config):
     resp = requests.post(upload_link, files=files, data=data)
     if not resp.ok:
         raise Exception(resp.text)
+
+
+def migrate_document_assets_local(dtable_uuid, path, workspace_id=None):
+    """Regenerate SeaDoc document uuids in an extracted export before uploading.
+
+    Document uuids are globally unique (see ``custom_asset_uuid.uuid``), so an
+    imported/copied base can not reuse the uuid of the source base. This helper
+    renames the document dir, ``.sdoc`` file and cover image and rewrites
+    ``documents.json`` accordingly.
+
+    Returns a list of ``{'uuid', 'parent_path', 'file_name'}`` dicts describing
+    the documents, so the caller can register them in ``custom_asset_uuid``
+    after the asset files have been uploaded.
+    """
+    from dtable_events.dtable_io import dtable_io_logger
+
+    document_dir = os.path.join(path, 'asset', DOCUMENT_PLUGIN_FILE_RELATIVE_PATH)
+    config_path = os.path.join(document_dir, DOCUMENT_CONFIG_FILE_NAME)
+    if not os.path.exists(config_path):
+        return []
+
+    try:
+        with open(config_path, 'r') as fp:
+            documents_config = json.load(fp)
+    except Exception as e:
+        dtable_io_logger.error(f'load documents config failed. ERROR: {e}')
+        return []
+
+    if not isinstance(documents_config, list):
+        return []
+
+    migrated_documents = []
+    for document in documents_config:
+        old_uuid = document.get('doc_uuid')
+        if not old_uuid:
+            continue
+
+        old_doc_dir = os.path.join(document_dir, old_uuid)
+        if not os.path.isdir(old_doc_dir):
+            # document assets were not exported/uploaded, keep config as is
+            continue
+        if not os.path.isfile(os.path.join(old_doc_dir, old_uuid + '.sdoc')):
+            # incomplete document asset, keep config as is
+            continue
+
+        new_uuid = str(uuid4())
+        new_doc_dir = os.path.join(document_dir, new_uuid)
+        try:
+            os.rename(old_doc_dir, new_doc_dir)
+
+            for ext in ('.sdoc', '.png'):
+                old_file = os.path.join(new_doc_dir, old_uuid + ext)
+                if os.path.exists(old_file):
+                    os.rename(old_file, os.path.join(new_doc_dir, new_uuid + ext))
+        except Exception as e:
+            dtable_io_logger.error(f'migrate document {old_uuid} error: {e}')
+            continue
+
+        document['doc_uuid'] = new_uuid
+        if document.get('poster_url'):
+            new_poster_file = os.path.join(new_doc_dir, new_uuid + '.png')
+            if workspace_id is not None and os.path.exists(new_poster_file):
+                document['poster_url'] = '/'.join([
+                    DTABLE_WEB_SERVICE_URL.rstrip('/'), 'workspace', str(workspace_id), 'asset',
+                    str(dtable_uuid), DOCUMENT_PLUGIN_FILE_RELATIVE_PATH, new_uuid, new_uuid + '.png',
+                ])
+            else:
+                document.pop('poster_url', None)
+        migrated_documents.append({
+            'uuid': new_uuid,
+            'parent_path': '',
+            'file_name': new_uuid + '.sdoc',
+        })
+
+    if migrated_documents:
+        with open(config_path, 'w') as fp:
+            json.dump(documents_config, fp)
+
+    return migrated_documents
+
+
+def create_custom_asset_uuids_from_documents(dtable_uuid, migrated_documents, db_session):
+    """Register SeaDoc documents in ``custom_asset_uuid`` after uploading assets."""
+    if not db_session or not migrated_documents:
+        return
+
+    dtable_uuid = uuid_str_to_36_chars(str(dtable_uuid))
+    values = []
+    for document in migrated_documents:
+        parent_path = document['parent_path']
+        md5 = get_dtable_uuid_parent_path_md5(dtable_uuid, parent_path)
+        # Django's UUIDField stores 32-char hex (no dashes) for MySQL
+        doc_uuid_hex = UUID(document['uuid']).hex
+        values.append("('%s', '%s', '%s', '%s', '%s')" % (
+            dtable_uuid,
+            doc_uuid_hex,
+            parent_path,
+            md5,
+            document['file_name'],
+        ))
+    sql = "INSERT IGNORE INTO `custom_asset_uuid` (`dtable_uuid`, `uuid`, `parent_path`, `dtable_uuid_parent_path_md5`, `file_name`) VALUES %s" % ', '.join(values)
+    db_session.execute(text(sql))
+    db_session.commit()

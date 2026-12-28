@@ -67,18 +67,18 @@ class TaskManager(object):
     def add_export_task(self, username, repo_id, workspace_id, dtable_uuid, dtable_name, ignore_asset, ignore_archive_backup, is_export_folder, folder_path):
         from dtable_events.dtable_io import get_dtable_export_content, get_dtable_export_content_folder
 
-        asset_dir_id = None
-        if not ignore_asset:
-            asset_dir_path = os.path.join('/asset', dtable_uuid)
-            asset_dir_id = seafile_api.get_dir_id_by_path(repo_id, asset_dir_path)
+        # asset_dir_id is needed even when ignoring user assets, because base runtime
+        # content (scripts, page design, app pages, documents) must always be exported.
+        asset_dir_path = os.path.join('/asset', dtable_uuid)
+        asset_dir_id = seafile_api.get_dir_id_by_path(repo_id, asset_dir_path)
 
         task_id = str(uuid.uuid4())
         if not is_export_folder:
             task = (get_dtable_export_content,
-                    (username, repo_id, workspace_id, dtable_uuid, asset_dir_id, ignore_archive_backup, task_id))
+                    (username, repo_id, workspace_id, dtable_uuid, asset_dir_id, ignore_asset, ignore_archive_backup, task_id))
         else:
             task = (get_dtable_export_content_folder,
-                    (username, repo_id, workspace_id, dtable_uuid, asset_dir_id, ignore_archive_backup, folder_path, task_id))
+                    (username, repo_id, workspace_id, dtable_uuid, asset_dir_id, ignore_asset, ignore_archive_backup, folder_path, task_id))
         self.tasks_queue.put(task_id)
         self.tasks_map[task_id] = task
         publish_metric(self.tasks_queue.qsize(), metric_name='io_task_queue_size', metric_help=TASK_MANAGER_METRIC_HELP)
