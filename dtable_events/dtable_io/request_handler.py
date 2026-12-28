@@ -1270,7 +1270,7 @@ def add_seadb_export_task():
 
 
 @app.route('/add-import-seadb-excel-task', methods=['POST'])
-def add_seadb_import_task():
+def add_import_seadb_excel_task():
     is_valid, error = check_auth_token(request)
     if not is_valid:
         return make_response((error, 403))
@@ -1278,24 +1278,22 @@ def add_seadb_import_task():
     payload = request.get_json(silent=True)
     if not isinstance(payload, dict):
         return make_response(('Invalid import payload.', 400))
-    text_fields = ('database_uuid', 'file_id', 'username', 'table_id', 'table_name', 'write_token', 'timezone')
-    if not all(isinstance(payload.get(key), str) and payload[key] for key in text_fields):
+    action = payload.get('action')
+    if action not in ('preview', 'check', 'append', 'update'):
         return make_response(('Invalid import payload.', 400))
-    if not isinstance(payload.get('columns'), list) or not isinstance(payload.get('match_keys'), list):
+    if not all(is_plain_file_name(payload.get(key)) for key in ('database_uuid', 'file_id')):
         return make_response(('Invalid import payload.', 400))
-    if type(payload.get('can_add_rows')) is not bool:
-        return make_response(('Invalid import payload.', 400))
-    if payload.get('action', 'import') not in ('preview', 'check', 'import') or payload.get('file_type', 'xlsx') not in ('xlsx', 'csv'):
-        return make_response(('Invalid import payload.', 400))
-    if any(not is_plain_file_name(payload[key]) for key in ('database_uuid', 'file_id')):
+    if action == 'preview' and payload.get('file_type') not in ('xlsx', 'csv'):
         return make_response(('Invalid import payload.', 400))
     try:
         task_id = seadb_task_manager.add_import_task(payload)
     except queue.Full:
         return make_response(('Import queue is full.', 503))
-    except Exception:
-        dtable_io_logger.exception('Could not create ScaleDB import task')
+    except Exception as e:
+        dtable_io_logger.error(e)
         return make_response(('Could not create import task.', 500))
+    if task_id is None:
+        return make_response(('Import preview not found.', 404))
     return make_response(({'task_id': task_id}, 200))
 
 
@@ -1305,11 +1303,21 @@ def query_seadb_import_status():
     if not is_valid:
         return make_response((error, 403))
     task_id = request.args.get('task_id')
-    state = seadb_task_manager.query_import_status(task_id, request.args.get('database_uuid'), request.args.get('username'))
+    database_uuid, username = request.args.get('database_uuid'), request.args.get('username')
+    if not database_uuid or not username:
+        return make_response(('task_id invalid.', 400))
+    state = seadb_task_manager.query_status(task_id, database_uuid, username)
     if state is None:
         return make_response(('task_id invalid.', 400))
     is_finished, result = state
-    return make_response(({'is_finished': is_finished, 'result': result}, 200))
+    if is_finished and result['status'] == 'failed':
+        fields = ('error_code', 'error_row', 'error_column')
+        return make_response(({key: result[key] for key in fields if key in result}, 500))
+    response = {'is_finished': is_finished}
+    if is_finished and result['action'] == 'check':
+        response['inserted_row_count'] = result['inserted_row_count']
+        response['updated_row_count'] = result['updated_row_count']
+    return make_response((response, 200))
 
 
 @app.route('/query-seadb-export-status', methods=['GET'])
@@ -1319,15 +1327,14 @@ def query_seadb_export_status():
         return make_response((error, 403))
 
     task_id = request.args.get('task_id')
-    if not seadb_task_manager.is_valid_task_id(task_id):
-        return make_response(('task_id invalid.', 400))
-
     try:
-        is_finished, result = seadb_task_manager.query_status(task_id)
+        state = seadb_task_manager.query_status(task_id)
     except Exception as e:
         dtable_io_logger.debug(e)
         return make_response((e, 500))
-
+    if state is None:
+        return make_response(('task_id invalid.', 400))
+    is_finished, result = state
     return make_response(({'is_finished': is_finished, 'result': result or {}}, 200))
 
 
