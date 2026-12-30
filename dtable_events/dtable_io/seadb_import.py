@@ -318,30 +318,14 @@ def _stored_value(value, column):
     return value if value != '' else None
 
 
-def _match_filter(match_columns, wanted_keys):
-    # Use one selective column to narrow the query. Always compare the full tuple in Python.
-    predicate, parameters = '', []
-    for index, column in enumerate(match_columns):
-        if column['type'] not in ('text', 'default', 'single-select', 'number', 'rate', 'float64', 'int64'):
-            continue
-        if (column.get('data') or {}).get('compressed'):
-            continue
-        values = dict.fromkeys(key[index] for key in wanted_keys)
-        if None in values or len(values) > BATCH_SIZE or len(values) <= len(parameters):
-            continue
-        predicate = '%s IN (%s)' % (_identifier(column['name']), ', '.join('?' for _ in values))
-        parameters = list(values)
-    return predicate, parameters
-
-
-def _query_rows(session, base_url, table_name, columns, where, parameters, limit, deadline):
+def _query_rows(session, base_url, table_name, columns, where, limit, deadline):
     selected = ', '.join(_identifier(column['name']) for column in columns)
     sql = 'SELECT `_pk`, %s FROM %s' % (selected, _identifier(table_name))
     if where:
         sql += ' WHERE ' + where
     result = _request(session, 'POST', base_url + '/query', {
         'sql': sql + ' ORDER BY `_pk` ASC LIMIT %d' % limit,
-        'parameters': parameters, 'convert_keys': True,
+        'parameters': [], 'convert_keys': True,
     }, deadline)
     page = result.get('results')
     if result.get('success') is not True or not isinstance(page, list) or len(page) > limit:
@@ -352,48 +336,29 @@ def _query_rows(session, base_url, table_name, columns, where, parameters, limit
 
 
 def _existing_rows(session, base_url, table_name, columns, match_columns, wanted_keys, default_timezone, deadline):
-    predicate, parameters = _match_filter(match_columns, wanted_keys)
-    # Without a usable filter, scan only matching columns before loading matched rows in full.
-    scan_columns = columns if predicate else match_columns
-    match_column_names = {column['name'] for column in match_columns}
-    extra_columns = [column for column in scan_columns if column['name'] not in match_column_names]
     matched_rows = {}
     last_pk = None
-    while len(matched_rows) < len(wanted_keys):
-        cursor = '`_pk` > %d' % last_pk if last_pk is not None else ''
-        where = ' AND '.join(filter(None, (cursor, predicate)))
-        page = _query_rows(session, base_url, table_name, scan_columns, where, parameters, QUERY_BATCH_SIZE, deadline)
+    scanned_rows = 0
+    # Read matching and comparison fields together from the first MAX_ROWS rows in primary-key order.
+    while len(matched_rows) < len(wanted_keys) and scanned_rows < MAX_ROWS:
+        where = '`_pk` > %d' % last_pk if last_pk is not None else ''
+        limit = min(QUERY_BATCH_SIZE, MAX_ROWS - scanned_rows)
+        page = _query_rows(session, base_url, table_name, columns, where, limit, deadline)
         if not page:
             break
         next_pk = page[-1]['_pk']
         if last_pk is not None and next_pk <= last_pk:
             raise RuntimeError('Invalid ScaleDB primary key cursor')
         last_pk = next_pk
+        scanned_rows += len(page)
         for row in page:
-            normalized = {column['name']: _stored_value(row.get(column['name']), column) for column in match_columns}
+            normalized = {column['name']: _stored_value(row.get(column['name']), column) for column in columns}
             key = _match_key(normalized, match_columns, default_timezone)
             if key in wanted_keys and key not in matched_rows:
-                normalized.update({column['name']: _stored_value(row.get(column['name']), column)
-                                   for column in extra_columns})
                 matched_rows[key] = (row['_pk'], normalized)
-        if len(page) < QUERY_BATCH_SIZE:
+        if len(page) < limit:
             break
 
-    if not predicate and len(match_columns) < len(columns):
-        pks = [pk for pk, _ in matched_rows.values()]
-        for offset in range(0, len(pks), BATCH_SIZE):
-            batch = pks[offset:offset + BATCH_SIZE]
-            # SeaDB decodes JSON parameters as float64. Keep the validated integer PKs exact.
-            where = '`_pk` IN (%s)' % ', '.join(map(str, batch))
-            rows = _query_rows(session, base_url, table_name, columns, where, [], len(batch), deadline)
-            if len(rows) != len(batch):
-                raise RuntimeError('ScaleDB rows changed during import')
-            for row in rows:
-                normalized = {column['name']: _stored_value(row.get(column['name']), column) for column in columns}
-                key = _match_key(normalized, match_columns, default_timezone)
-                if key not in matched_rows or matched_rows[key][0] != row['_pk']:
-                    raise RuntimeError('ScaleDB rows changed during import')
-                matched_rows[key] = (row['_pk'], normalized)
     return matched_rows
 
 
