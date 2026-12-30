@@ -23,7 +23,9 @@ from dtable_events.dtable_io.utils import import_archive_from_src_dtable, post_b
     copy_src_workflows_to_json, create_workflows_from_src_dtable, copy_src_external_app_to_json,\
     create_external_apps_from_src_dtable, \
     export_page_design_dir_to_path, update_page_design_content_to_path, upload_page_design, \
-    download_page_design_file, zip_big_data_screen_app, prepare_asset_files_download, copy_src_archive_backup
+    download_page_design_file, zip_big_data_screen_app, prepare_asset_files_download, copy_src_archive_backup, \
+    copy_src_notification_rules_to_json, create_notification_rules_from_src_dtable, \
+    migrate_document_assets_local, create_custom_asset_uuids_from_documents
 from dtable_events.db import init_db_session_class
 from dtable_events.dtable_io.excel import parse_excel_csv_to_json, import_excel_csv_by_dtable_server, \
     append_parsed_file_by_dtable_server, parse_append_excel_csv_upload_file_to_json, \
@@ -54,7 +56,7 @@ def add_task_id_to_log(log_msg, task_id=None):
     return f'task [{task_id}] - {log_msg}' if task_id else log_msg
 
 
-def get_dtable_export_content(username, repo_id, workspace_id, dtable_uuid, asset_dir_id, ignore_archive_backup, task_id):
+def get_dtable_export_content(username, repo_id, workspace_id, dtable_uuid, asset_dir_id, ignore_asset, ignore_archive_backup, task_id):
     """
     1. prepare file content at /tmp/dtable-io/<dtable_id>/dtable_asset/...
     2. make zip file
@@ -91,7 +93,12 @@ def get_dtable_export_content(username, repo_id, workspace_id, dtable_uuid, asse
     if asset_dir_id:
         dtable_io_logger.info(add_task_id_to_log('Create asset dir.', task_id))
         try:
-            prepare_asset_file_folder(username, repo_id, dtable_uuid, asset_dir_id, tmp_file_path, task_id)
+            if ignore_asset:
+                # keep base runtime content (scripts, page design, app pages, documents)
+                # while dropping user-uploaded assets
+                prepare_asset_files_download(username, repo_id, dtable_uuid, asset_dir_id, tmp_file_path, task_id, include_user_assets=False)
+            else:
+                prepare_asset_file_folder(username, repo_id, dtable_uuid, asset_dir_id, tmp_file_path, task_id)
         except Exception as e:
             error_msg = 'dtable: {} create asset folder failed. ERROR: {}'.format(dtable_uuid, e)
             dtable_io_logger.exception(add_task_id_to_log(error_msg, task_id))
@@ -116,6 +123,13 @@ def get_dtable_export_content(username, repo_id, workspace_id, dtable_uuid, asse
         copy_src_workflows_to_json(dtable_uuid, tmp_file_path, db_session)
     except Exception as e:
         error_msg = 'copy workflows failed. ERROR: {}'.format(e)
+        dtable_io_logger.exception(add_task_id_to_log(error_msg, task_id))
+
+    # 5. copy notification rules
+    try:
+        copy_src_notification_rules_to_json(dtable_uuid, tmp_file_path, db_session)
+    except Exception as e:
+        error_msg = 'copy notification rules failed. ERROR: {}'.format(e)
         dtable_io_logger.exception(add_task_id_to_log(error_msg, task_id))
 
     # 5. copy external app
@@ -203,7 +217,7 @@ def get_dtable_export_content(username, repo_id, workspace_id, dtable_uuid, asse
     return task_result
 
 
-def get_dtable_export_content_folder(username, repo_id, workspace_id, dtable_uuid, asset_dir_id, ignore_archive_backup, folder_path, task_id):
+def get_dtable_export_content_folder(username, repo_id, workspace_id, dtable_uuid, asset_dir_id, ignore_asset, ignore_archive_backup, folder_path, task_id):
     """
     like `get_dtable_export_content` but to export to `folder_path` and not to archive
     """
@@ -240,7 +254,7 @@ def get_dtable_export_content_folder(username, repo_id, workspace_id, dtable_uui
     if asset_dir_id:
         dtable_io_logger.info(add_task_id_to_log('Create asset dir.', task_id))
         try:
-            prepare_asset_files_download(username, repo_id, dtable_uuid, asset_dir_id, folder_path, task_id)
+            prepare_asset_files_download(username, repo_id, dtable_uuid, asset_dir_id, folder_path, task_id, include_user_assets=not ignore_asset)
         except Exception as e:
             error_msg = 'dtable: {} create asset folder failed. ERROR: {}'.format(dtable_uuid, e)
             dtable_io_logger.exception(add_task_id_to_log(error_msg, task_id))
@@ -265,6 +279,13 @@ def get_dtable_export_content_folder(username, repo_id, workspace_id, dtable_uui
         copy_src_workflows_to_json(dtable_uuid, folder_path, db_session)
     except Exception as e:
         error_msg = 'copy workflows failed. ERROR: {}'.format(e)
+        dtable_io_logger.error(add_task_id_to_log(error_msg, task_id))
+
+    # 5. copy notification rules
+    try:
+        copy_src_notification_rules_to_json(dtable_uuid, folder_path, db_session)
+    except Exception as e:
+        error_msg = 'copy notification rules failed. ERROR: {}'.format(e)
         dtable_io_logger.error(add_task_id_to_log(error_msg, task_id))
 
     # 5. copy external app
@@ -311,11 +332,24 @@ def post_dtable_import_files(username, repo_id, workspace_id, dtable_uuid, dtabl
         db_session.close()
         raise e
 
+    dtable_io_logger.info(add_task_id_to_log('Migrate document assets before upload.', task_id))
+    try:
+        migrated_documents = migrate_document_assets_local(dtable_uuid, extracted_path, workspace_id)
+    except Exception as e:
+        migrated_documents = []
+        dtable_io_logger.exception(add_task_id_to_log(f'migrate document assets failed. ERROR: {e}', task_id))
+
     dtable_io_logger.info(add_task_id_to_log('Post asset files in tmp path to file server.', task_id))
     try:
         post_asset_files(repo_id, dtable_uuid, username, extracted_path)
     except Exception as e:
         dtable_io_logger.exception(add_task_id_to_log(f'post asset files failed. ERROR: {e}', task_id))
+
+    if migrated_documents:
+        try:
+            create_custom_asset_uuids_from_documents(dtable_uuid, migrated_documents, db_session)
+        except Exception as e:
+            dtable_io_logger.exception(add_task_id_to_log(f'create document custom assets failed. ERROR: {e}', task_id))
 
     dtable_io_logger.info(add_task_id_to_log('create forms from src dtable.', task_id))
     try:
@@ -337,6 +371,12 @@ def post_dtable_import_files(username, repo_id, workspace_id, dtable_uuid, dtabl
             create_auto_rules_from_src_dtable(username, workspace_id, repo_id, owner, org_id, dtable_uuid, old_new_workflow_token_dict, extracted_path, db_session)
         except Exception as e:
             dtable_io_logger.exception(add_task_id_to_log(f'create auto rules failed. ERROR: {e}', task_id))
+
+    dtable_io_logger.info(add_task_id_to_log('create notification rules from src dtable.', task_id))
+    try:
+        create_notification_rules_from_src_dtable(username, dtable_uuid, extracted_path, db_session)
+    except Exception as e:
+        dtable_io_logger.exception(add_task_id_to_log(f'create notification rules failed. ERROR: {e}', task_id))
 
     if can_use_external_apps:
         dtable_io_logger.info(add_task_id_to_log('create external apps from src dtable.', task_id))
@@ -411,11 +451,24 @@ def post_dtable_import_files_folder(username, repo_id, workspace_id, dtable_uuid
         db_session.close()
         raise e
 
+    dtable_io_logger.info(add_task_id_to_log('Migrate document assets before upload.', task_id))
+    try:
+        migrated_documents = migrate_document_assets_local(dtable_uuid, folder_path, workspace_id)
+    except Exception as e:
+        migrated_documents = []
+        dtable_io_logger.exception(add_task_id_to_log(f'migrate document assets failed. ERROR: {e}', task_id))
+
     dtable_io_logger.info(add_task_id_to_log('Post asset files in tmp path to file server.', task_id))
     try:
         post_asset_files(repo_id, dtable_uuid, username, folder_path)
     except Exception as e:
         dtable_io_logger.exception(add_task_id_to_log(f'post asset files failed. ERROR: {e}', task_id))
+
+    if migrated_documents:
+        try:
+            create_custom_asset_uuids_from_documents(dtable_uuid, migrated_documents, db_session)
+        except Exception as e:
+            dtable_io_logger.exception(add_task_id_to_log(f'create document custom assets failed. ERROR: {e}', task_id))
 
     dtable_io_logger.info(add_task_id_to_log('create forms from src dtable.', task_id))
     try:
@@ -437,6 +490,12 @@ def post_dtable_import_files_folder(username, repo_id, workspace_id, dtable_uuid
             create_auto_rules_from_src_dtable(username, workspace_id, repo_id, owner, org_id, dtable_uuid, old_new_workflow_token_dict, folder_path, db_session)
         except Exception as e:
             dtable_io_logger.exception(add_task_id_to_log(f'create auto rules failed. ERROR: {e}', task_id))
+
+    dtable_io_logger.info(add_task_id_to_log('create notification rules from src dtable.', task_id))
+    try:
+        create_notification_rules_from_src_dtable(username, dtable_uuid, folder_path, db_session)
+    except Exception as e:
+        dtable_io_logger.exception(add_task_id_to_log(f'create notification rules failed. ERROR: {e}', task_id))
 
     if can_use_external_apps:
         dtable_io_logger.info(add_task_id_to_log('create external apps from src dtable.', task_id))
