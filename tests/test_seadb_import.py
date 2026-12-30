@@ -1,6 +1,7 @@
 import ast
 import importlib.util
 import json
+import math
 import os
 import sys
 from copy import deepcopy
@@ -20,8 +21,13 @@ def excel_module():
     # Load the Base parser without its service dependencies, as in test_excel_import.py.
     path = Path(__file__).resolve().parents[1] / 'dtable_events/dtable_io/excel.py'
     tree = ast.parse(path.read_text())
-    tree.body = [node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'parse_multiple_select']
+    tree.body = [node for node in tree.body
+                 if (isinstance(node, ast.FunctionDef)
+                     and node.name in ('parse_multiple_select', 'parse_number', 'parse_checkbox'))
+                 or (isinstance(node, ast.Assign) and isinstance(node.targets[0], ast.Name)
+                     and node.targets[0].id in ('CHECKBOX_TUPLE', 'CHECKBOX_TRUE_LIST'))]
     module = ModuleType('dtable_events.dtable_io.excel')
+    module.math = math
     exec(compile(tree, str(path), 'exec'), module.__dict__)
     return module
 
@@ -75,22 +81,38 @@ COLUMNS = [
 ]
 
 
-def test_parse_first_sheet_preserves_int64_and_timezone(importer, tmp_path):
+def test_parse_first_sheet_converts_number_and_timezone(importer, tmp_path):
     path = tmp_path / 'input.xlsx'
     workbook(path, [['Name', 'Amount', 'Date', 'ignored'], ['Alpha', '9007199254740994', '2026-12-23 12:00', 'x']])
     columns, rows = read_rows(importer, path, COLUMNS, 'UTC')
     assert [column['name'] for column in columns] == ['Name', 'Amount', 'Date']
-    assert rows == [{'Name': 'Alpha', 'Amount': 9007199254740994, 'Date': '2026-12-23T04:00:00+00:00'}]
+    assert rows == [{'Name': 'Alpha', 'Amount': 9007199254740994.0, 'Date': '2026-12-23T04:00:00+00:00'}]
 
 
-def test_invalid_and_unrepresentable_values(importer, tmp_path):
+def test_invalid_numeric_text_and_oversized_text(importer, tmp_path):
     path = tmp_path / 'input.xlsx'
     workbook(path, [['Name', 'Amount'], ['Alpha', 'not a number']])
     assert read_rows(importer, path, COLUMNS, 'UTC')[1] == [{'Name': 'Alpha', 'Amount': None}]
     with pytest.raises(importer.InvalidImport):
-        importer._convert('9007199254740993', COLUMNS[1], 'UTC')
-    with pytest.raises(importer.InvalidImport):
         importer._convert('你' * 33334, COLUMNS[0], 'UTC')
+
+
+@pytest.mark.parametrize('file_type', ['xlsx', 'csv'])
+@pytest.mark.parametrize('value', ['123.5', '9007199254740993', '9223372036854775808', '-9223372036854775809'])
+def test_int64_import_uses_base_number_conversion(importer, excel_module, tmp_path, file_type, value):
+    path = tmp_path / ('input.' + file_type)
+    if file_type == 'xlsx':
+        workbook(path, [['Amount'], [value]])
+    else:
+        path.write_text('Amount\n' + value + '\n', encoding='utf-8')
+    _, rows = read_rows(importer, path, COLUMNS, 'UTC')
+    assert rows == [{'Amount': excel_module.parse_number(value)}]
+    assert isinstance(rows[0]['Amount'], float)
+
+
+@pytest.mark.parametrize('column_type', ['text', 'default', 'long-text', 'single-select'])
+def test_whitespace_only_text_is_normalized_to_null(importer, column_type):
+    assert importer._convert(' \n\t ', {'type': column_type}, 'UTC') is None
 
 
 def test_preview_reports_no_matching_headers(importer):
@@ -270,6 +292,35 @@ def import_uploaded_file(importer, payload, task_id, statuses):
     importer.import_seadb_excel(payload, task_id, statuses, 3600)
 
 
+@pytest.mark.parametrize('file_type', ['xlsx', 'csv'])
+@pytest.mark.parametrize('action', ['check', 'update'])
+def test_whitespace_only_description_does_not_update_unchanged_rows(importer, file_type, action):
+    path = importer.IMPORT_ROOT / 'database' / ('input.' + file_type)
+    path.parent.mkdir(parents=True)
+    columns = [COLUMNS[0], {'key': 'description', 'name': 'Description', 'type': 'text',
+                            'data': {'compressed': True}}]
+    names = ['first', 'second', 'third', 'fourth', 'fifth']
+    incoming = [['Name', 'Description'], ['first changed', None]] + [[name, '   '] for name in names[1:]]
+    if file_type == 'xlsx':
+        workbook(path, incoming)
+    else:
+        path.write_text('Name;Description\nfirst changed;\n' + ''.join(name + ';   \n' for name in names[1:]),
+                        encoding='utf-8')
+    existing = [{'_pk': index, 'Name': name, 'Description': None} for index, name in enumerate(names, 1)]
+    session = Session({'tables': [{'id': 'table', 'name': 'Table', 'columns': columns}]}, existing)
+    payload = {'database_uuid': 'database', 'file_id': 'input', 'username': 'user', 'table_id': 'table',
+               'table_name': 'Table', 'columns': columns, 'match_keys': ['name'], 'timezone': 'UTC',
+               'action': action, 'file_type': file_type}
+    statuses = {}
+    with patch.object(importer.requests, 'Session', return_value=session):
+        import_uploaded_file(importer, payload, 'task', statuses)
+    assert statuses['task']['status'] == 'success'
+    assert (statuses['task']['inserted_row_count'], statuses['task']['updated_row_count']) == (1, 0)
+    writes = [(method, data) for method, url, data in session.calls if url.endswith('/rows')]
+    assert writes == ([] if action == 'check' else [
+        ('POST', {'table_id': 'table', 'rows': [{'Name': 'first changed', 'Description': None}]})])
+
+
 def test_multiple_select_uses_base_delimiters(importer):
     column = {'type': 'multiple-select'}
     assert importer._convert('Sales, East，West', column, 'UTC') == ['Sales, East', 'West']
@@ -425,7 +476,7 @@ def test_unparseable_matching_date_matches_empty_value(importer, action):
 @pytest.mark.parametrize('column_type', ['bool', 'checkbox'])
 @pytest.mark.parametrize('file_type', ['xlsx', 'csv'])
 @pytest.mark.parametrize('action', ['preview', 'check', 'update'])
-def test_checkbox_matching_distinguishes_empty_from_false(importer, column_type, file_type, action):
+def test_checkbox_matching_treats_empty_as_false(importer, column_type, file_type, action):
     database_id = '00000000-0000-0000-0000-000000000001'
     file_id = '00000000-0000-0000-0000-000000000002'
     path = importer.IMPORT_ROOT / database_id / (file_id + '.' + file_type)
@@ -446,21 +497,55 @@ def test_checkbox_matching_distinguishes_empty_from_false(importer, column_type,
     assert statuses['task']['status'] == 'success'
     if action == 'preview':
         _, rows = read_parsed_file(path)
-        assert [row['Flag'] for row in rows] == [None, False, False]
+        assert [row['Flag'] for row in rows] == [False, False, False]
     else:
-        assert (statuses['task']['inserted_row_count'], statuses['task']['updated_row_count']) == (0, 2)
+        assert (statuses['task']['inserted_row_count'], statuses['task']['updated_row_count']) == (0, 1)
     writes = [(method, data) for method, url, data in session.calls if url.endswith('/rows')]
     assert writes == ([('PUT', {'table_id': 'table', 'updates': [
-        {'pk': 1, 'row': {'Name': 'Null updated'}}, {'pk': 2, 'row': {'Name': 'False updated'}},
+        {'pk': 1, 'row': {'Name': 'Null updated'}},
     ]})] if action == 'update' else [])
 
 
 @pytest.mark.parametrize('column_type', ['bool', 'checkbox'])
-@pytest.mark.parametrize('value,previous', [(False, None), (None, False)])
-def test_checkbox_diff_distinguishes_empty_from_false_like_matching(importer, column_type, value, previous):
+@pytest.mark.parametrize('value,previous,expected', [
+    (False, None, {}), (None, False, {}), (None, None, {}), ('', False, {}),
+    (None, True, {'Flag': False}), (True, None, {'Flag': True}),
+])
+def test_checkbox_diff_treats_empty_as_false(importer, column_type, value, previous, expected):
     column = {'name': 'Flag', 'type': column_type}
-    incoming, stored = {'Flag': value}, {'Flag': previous}
-    assert importer._changed_fields(incoming, stored, [column], set()) == incoming
+    incoming = {'Flag': importer._convert(value, column, 'UTC')}
+    stored = {'Flag': importer._stored_value(previous, column)}
+    assert importer._changed_fields(incoming, stored, [column], set()) == expected
+
+
+@pytest.mark.parametrize('file_type', ['xlsx', 'csv'])
+@pytest.mark.parametrize('action', ['check', 'update'])
+@pytest.mark.parametrize('include_checkbox', [True, False])
+def test_blank_checkbox_clears_checked_value_but_missing_header_does_not(importer, file_type, action, include_checkbox):
+    path = importer.IMPORT_ROOT / 'database' / ('input.' + file_type)
+    path.parent.mkdir(parents=True)
+    if file_type == 'xlsx':
+        rows = [['Name', 'Flag'], ['Alice', None], ['Bob', None], ['Carol', '  ']]
+        workbook(path, rows if include_checkbox else [[row[0]] for row in rows])
+    else:
+        content = 'Name,Flag\nAlice\nBob,\nCarol,  \n' if include_checkbox else 'Name\nAlice\nBob\nCarol\n'
+        path.write_text(content, encoding='utf-8')
+    columns = [COLUMNS[0], {'key': 'flag', 'name': 'Flag', 'type': 'bool', 'data': {}}]
+    existing = [{'_pk': 1, 'Name': 'Alice', 'Flag': True}, {'_pk': 2, 'Name': 'Bob', 'Flag': False},
+                {'_pk': 3, 'Name': 'Carol', 'Flag': None}]
+    session = Session({'tables': [{'id': 'table', 'name': 'Table', 'columns': columns}]}, existing)
+    payload = {'database_uuid': 'database', 'file_id': 'input', 'username': 'user', 'table_id': 'table',
+               'table_name': 'Table', 'columns': columns, 'match_keys': ['name'],
+               'timezone': 'UTC', 'action': action, 'file_type': file_type}
+    statuses = {}
+    with patch.object(importer.requests, 'Session', return_value=session):
+        import_uploaded_file(importer, payload, 'task', statuses)
+    assert statuses['task']['status'] == 'success'
+    assert statuses['task']['inserted_row_count'] == 0
+    assert statuses['task']['updated_row_count'] == int(include_checkbox)
+    writes = [(method, data) for method, url, data in session.calls if url.endswith('/rows')]
+    assert writes == ([('PUT', {'table_id': 'table', 'updates': [{'pk': 1, 'row': {'Flag': False}}]})]
+                      if action == 'update' and include_checkbox else [])
 
 
 @pytest.mark.parametrize('file_type,value', [('csv', True), ('xlsx', True), ('xlsx', False)])
@@ -1188,10 +1273,16 @@ def test_import_status_includes_counts_only_for_successful_checks():
     assert status() == ({'error_code': 'invalid_file', 'error_row': 2, 'error_column': 'Name'}, 500)
 
 
-@pytest.mark.parametrize('value,expected', [('√', True), ('x', False), ('y', True), ('n', False),
-    ('enabled', True), ('disabled', False), ('是', True), ('否', False), ('完成', True), ('未完成', False), ('unknown', False)])
-def test_checkbox_values_match_base(importer, value, expected):
-    assert importer._convert(value, {'type': 'checkbox'}, 'UTC') is expected
+@pytest.mark.parametrize('column_type', ['bool', 'checkbox'])
+@pytest.mark.parametrize('value,expected', [
+    ('√', True), ('x', False), ('y', True), ('n', False), ('yes', True), ('no', False),
+    ('enabled', True), ('disabled', False), ('是', True), ('否', False), ('完成', True), ('未完成', False),
+    ('on', True), ('checked', True), (True, True), (False, False), ('True', True), ('true', True),
+    (None, False), ('', False), ('  ', False), (' yes ', True), ('unknown', False),
+    (1, False), ('1', False), ('YES', False), ('TRUE', False), ('Checked', False),
+])
+def test_checkbox_values_match_base(importer, column_type, value, expected):
+    assert importer._convert(value, {'type': column_type}, 'UTC') is expected
 
 
 def test_iso_date_is_not_reinterpreted_as_day_first(importer):
@@ -1620,9 +1711,9 @@ def test_preview_discards_partial_file_on_late_row_error(importer, file_type):
     path = importer.IMPORT_ROOT / 'database' / ('input.' + file_type)
     path.parent.mkdir(parents=True)
     if file_type == 'csv':
-        path.write_text('Name,Amount\nfirst,1\nsecond,2\nthird,1.5\n', encoding='utf-8')
+        path.write_text('Name,Amount\nfirst,1\nsecond,2\n%s,3\n' % ('😀' * 25001), encoding='utf-8')
     else:
-        workbook(path, [['Name', 'Amount'], ['first', 1], ['second', 2], ['third', 1.5]])
+        workbook(path, [['Name', 'Amount'], ['first', 1], ['second', 2], ['😀' * 25001, 3]])
     payload = {'database_uuid': 'database', 'file_id': 'input', 'username': 'user', 'table_id': 'table',
                'table_name': 'Table', 'columns': COLUMNS, 'match_keys': [], 'timezone': 'UTC',
                'file_type': file_type, 'action': 'preview'}
@@ -1633,7 +1724,7 @@ def test_preview_discards_partial_file_on_late_row_error(importer, file_type):
     assert statuses['preview']['status'] == 'failed'
     assert statuses['preview']['error_code'] == 'invalid_file'
     assert statuses['preview']['error_row'] == 4
-    assert statuses['preview']['error_column'] == 'Amount'
+    assert statuses['preview']['error_column'] == 'Name'
     assert not path.exists()
     assert not path.with_suffix('.jsonl').exists()
 
@@ -1917,7 +2008,7 @@ def test_preview_cleanup_failure_does_not_hide_import_result(importer, caplog):
 def test_preview_generation_cleanup_failure_preserves_task_result(importer, caplog, cleanup_suffix, error_code):
     path = importer.IMPORT_ROOT / 'database' / 'input.csv'
     path.parent.mkdir(parents=True)
-    path.write_text('Name,Amount\nAlice,1\nBob,%s\n' % ('1.5' if error_code == 'invalid_file' else '2'), encoding='utf-8')
+    path.write_text('Name,Amount\nAlice,1\n%s,2\n' % ('😀' * 25001 if error_code == 'invalid_file' else 'Bob'), encoding='utf-8')
     session = Session({'tables': [{'id': 'table', 'name': 'Table', 'columns': COLUMNS}]})
     payload = {'database_uuid': 'database', 'file_id': 'input', 'username': 'user', 'table_id': 'table',
                'table_name': 'Table', 'columns': COLUMNS, 'match_keys': [], 'timezone': 'UTC',
@@ -1944,7 +2035,7 @@ def test_preview_generation_cleanup_failure_preserves_task_result(importer, capl
     if error_code:
         assert state['error_code'] == error_code
     if error_code == 'invalid_file':
-        assert (state['error_row'], state['error_column']) == (3, 'Amount')
+        assert (state['error_row'], state['error_column']) == (3, 'Name')
     if not error_code:
         metadata, rows = read_parsed_file(path)
         assert metadata['total_row_count'] == len(rows) == 2

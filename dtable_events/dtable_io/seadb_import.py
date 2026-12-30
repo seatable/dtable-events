@@ -2,13 +2,11 @@
 import csv
 import json
 import logging
-import math
 import re
 import struct
 import time
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from random import choice
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -19,7 +17,7 @@ from dateutil.parser import isoparse, parse as parse_date
 from openpyxl import load_workbook
 
 from dtable_events.app.config import SEADB_PASSWORD, SEADB_SERVER_URL, SEADB_USER
-from dtable_events.dtable_io.excel import parse_multiple_select
+from dtable_events.dtable_io.excel import parse_checkbox, parse_multiple_select, parse_number
 from dtable_events.dtable_io.utils import DTABLE_IO_DIR
 from dtable_events.utils.constants import VALID_OPTION_TAGS
 
@@ -91,45 +89,19 @@ def _first_instant_of_day(local, zone):
 
 
 def _convert(value, column, default_timezone):
+    kind = column['type']
+    if kind in ('bool', 'checkbox'):
+        return parse_checkbox(value.strip() if isinstance(value, str) else value)
     if value is None or value == '':
         return None
-    kind = column['type']
     if kind in ('number', 'rate', 'float64', 'float32', 'int64'):
-        if isinstance(value, bool):
-            value = int(value)
-        if kind == 'int64':
-            try:
-                number = Decimal(str(value))
-            except InvalidOperation:
-                return None
-            if not number.is_finite():
-                return None
-            if number != number.to_integral_value() or not -(2**63) <= number < 2**63:
-                raise InvalidImport('Invalid number')
-            number = int(number)
-            # The row API decodes JSON numbers as float64 before converting them to int64.
-            if int(float(number)) != number:
-                raise InvalidImport('Number cannot be represented exactly')
-            return number
-        try:
-            number = float(value)
-        except (TypeError, ValueError, OverflowError):
-            return None
-        if not math.isfinite(number):
-            return None
-        if kind == 'float32':
+        number = parse_number(value)
+        if kind == 'float32' and number is not None:
             try:
                 number = struct.unpack('!f', struct.pack('!f', number))[0]
             except OverflowError:
                 raise InvalidImport('Invalid number')
         return number
-    if kind in ('bool', 'checkbox'):
-        if isinstance(value, bool):
-            return value
-        normalized = str(value).strip().lower()
-        if normalized in ('true', 'yes', 'y', '1', 'on', 'checked', '√', 'enabled', '是', '完成'):
-            return True
-        return False
     if kind in ('date', 'datetime'):
         try:
             data = column.get('data') or {}
@@ -168,7 +140,7 @@ def _convert(value, column, default_timezone):
     value = str(value).strip()
     if len(value.encode('utf-8')) > 100000:
         raise InvalidImport('Text exceeds the column limit')
-    return value
+    return value or None
 
 
 def _parse_rows(source_rows, target_columns, default_timezone, is_csv=False):
@@ -202,8 +174,6 @@ def _parse_rows(source_rows, target_columns, default_timezone, is_csv=False):
             for column_index, column in matched_columns:
                 try:
                     value = row_values[column_index] if column_index < len(row_values) else None
-                    if is_csv and value == '' and column['type'] in ('bool', 'checkbox'):
-                        value = False
                     parsed_row[column['name']] = _convert(value, column, default_timezone)
                 except InvalidImport as error:
                     error.row_number = row_number
@@ -341,7 +311,7 @@ def _stored_value(value, column):
             parsed = parsed.replace(tzinfo=timezone.utc)
         return parsed.astimezone(timezone.utc).isoformat()
     if kind in ('checkbox', 'bool'):
-        return None if value is None else bool(value)
+        return bool(value)
     if kind == 'float32' and value is not None and value != '':
         # Query JSON may use a short decimal; compare at storage precision.
         return struct.unpack('!f', struct.pack('!f', value))[0]
