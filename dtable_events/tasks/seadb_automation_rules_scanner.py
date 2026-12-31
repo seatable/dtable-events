@@ -7,7 +7,7 @@ from threading import Thread
 from apscheduler.schedulers.blocking import BlockingScheduler
 from sqlalchemy import text
 
-from dtable_events.app.config import INNER_DTABLE_WEB_SERVICE_URL
+from dtable_events.app.config import ENABLE_SEADB_DATABASE, INNER_DTABLE_WEB_SERVICE_URL
 from dtable_events.db import init_db_session_class
 from dtable_events.utils.dtable_web_api import DTableWebAPI
 
@@ -88,7 +88,7 @@ def scan_due_seadb_automation_rules(db_session_class, dtable_web_api, now_local=
 class SeaDBAutomationRulesScanner(object):
 
     def __init__(self):
-        self._enabled = True
+        self._enabled = ENABLE_SEADB_DATABASE
         self._db_session_class = init_db_session_class()
 
     def is_enabled(self):

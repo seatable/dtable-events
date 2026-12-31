@@ -112,7 +112,7 @@ class App(object):
             self._email_notices_sender.start()               # default True
             self._dtables_cleaner.start()                    # default True
             self._seadb_databases_cleaner.start()            # default True
-            self._seadb_automation_rules_scanner.start()     # default True
+            self._seadb_automation_rules_scanner.start()     # default False
             self._dtable_updates_sender.start()              # default True
             self._dtable_notification_rules_scanner.start()  # default True
             self._ldap_syncer.start()                        # default False
