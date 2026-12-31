@@ -7,6 +7,7 @@ import struct
 import time
 from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, InvalidOperation, ROUND_DOWN
 from pathlib import Path
 from random import choice
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -94,7 +95,18 @@ def _convert(value, column, default_timezone):
         return parse_checkbox(value.strip() if isinstance(value, str) else value)
     if value is None or value == '':
         return None
-    if kind in ('number', 'rate', 'float64', 'float32', 'int64'):
+    if kind == 'int64':
+        # Truncate without rounding large integer keys through float.
+        try:
+            number = Decimal(value).to_integral_value(rounding=ROUND_DOWN)
+        except (InvalidOperation, TypeError):
+            return None
+        if not number.is_finite():
+            return None
+        if not -(2**63) <= number < 2**63:
+            raise InvalidImport('Number outside int64 range')
+        return int(number)
+    if kind in ('number', 'rate', 'float64', 'float32'):
         number = parse_number(value)
         if kind == 'float32' and number is not None:
             try:
@@ -362,13 +374,11 @@ def _existing_rows(session, base_url, table_name, columns, match_columns, wanted
     return matched_rows
 
 
-def _changed_fields(row, existing, columns, date_match_column_names):
+def _changed_fields(row, existing, columns):
     """Compare rows whose normalized matching keys are already equal."""
     changed = {}
     for column in columns:
         name = column['name']
-        if name in date_match_column_names:
-            continue
         value, previous = row[name], existing[name]
         if column['type'] == 'multiple-select':
             equal = set(value or []) == set(previous or [])
@@ -412,23 +422,25 @@ def _create_import_preview(session, base_url, payload, preview_path, deadline):
 
 def _get_insert_update_rows(session, base_url, payload, columns, rows, deadline):
     """Calculate changes against current table data without writing."""
-    allowed_keys = {column['key'] for column in columns if column['type'] in MATCH_TYPES and column['key'] != '_pk'}
+    allowed_keys = {
+        column['key'] for column in columns
+        if column['type'] in MATCH_TYPES and not column['data'].get('compressed')
+    }
     if not payload['match_keys'] or not payload['match_keys'].issubset(allowed_keys):
         raise InvalidMatchingColumns('Invalid matching columns')
     match_columns = [column for column in columns if column['key'] in payload['match_keys']]
+    compare_columns = [column for column in columns if column['key'] not in payload['match_keys']]
     _check_table(session, base_url, payload, columns, deadline)
     unique_rows = {}
     for row in rows:
         unique_rows.setdefault(_match_key(row, match_columns, payload['timezone']), row)
     existing_rows = _existing_rows(session, base_url, payload['table_name'], columns, match_columns,
                                    unique_rows, payload['timezone'], deadline)
-    date_match_column_names = {column['name'] for column in match_columns
-                               if column['type'] in ('date', 'datetime')}
     inserts, updates = [], []
     for key, row in unique_rows.items():
         match = existing_rows.get(key)
         if match:
-            changes = _changed_fields(row, match[1], columns, date_match_column_names)
+            changes = _changed_fields(row, match[1], compare_columns)
             if changes:
                 updates.append({'pk': match[0], 'row': changes})
         else:
