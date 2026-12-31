@@ -1303,10 +1303,7 @@ def query_seadb_import_status():
     if not is_valid:
         return make_response((error, 403))
     task_id = request.args.get('task_id')
-    database_uuid, username = request.args.get('database_uuid'), request.args.get('username')
-    if not database_uuid or not username:
-        return make_response(('task_id invalid.', 400))
-    state = seadb_task_manager.query_status(task_id, database_uuid, username)
+    state = seadb_task_manager.query_status(task_id)
     if state is None:
         return make_response(('task_id invalid.', 400))
     is_finished, result = state

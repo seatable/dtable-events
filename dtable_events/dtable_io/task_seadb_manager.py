@@ -22,9 +22,9 @@ class SeaDBTaskManager(object):
         self.conf['workers'] = workers
         self.conf['io_task_timeout'] = io_task_timeout
 
-    def query_status(self, task_id, database_uuid=None, username=None):
+    def query_status(self, task_id):
         result = self.tasks_status_map.get(task_id)
-        if not result or result.get('database_uuid') != database_uuid or result.get('username') != username:
+        if not result:
             return None
         finished = result['status'] in ('success', 'failed')
         if finished:
@@ -63,7 +63,7 @@ class SeaDBTaskManager(object):
                     return None
             except (FileNotFoundError, ValueError):
                 return None
-        self.tasks_status_map[task_id] = {'status': 'queued', 'database_uuid': payload['database_uuid'], 'username': payload['username']}
+        self.tasks_status_map[task_id] = {'status': 'queued'}
         self.tasks_map[task_id] = (import_seadb_excel, (payload, task_id, self.tasks_status_map, self.conf['io_task_timeout']))
         try:
             self.tasks_queue.put_nowait(task_id)
@@ -74,6 +74,7 @@ class SeaDBTaskManager(object):
         return task_id
 
     def _cleanup_imports(self):
+        """Reclaim expired import files and completed results that were never polled."""
         from dtable_events.dtable_io.seadb_import import IMPORT_ROOT
 
         cutoff = time.time() - IMPORT_TTL
@@ -81,6 +82,7 @@ class SeaDBTaskManager(object):
             if 'completed_at' in state and state['completed_at'] < cutoff:
                 self.tasks_status_map.pop(task_id, None)
 
+        # File retention is based on mtime, regardless of queued or running tasks.
         for path in IMPORT_ROOT.glob('*/*'):
             if path.suffix not in ('.jsonl', '.tmp', '.xlsx', '.csv'):
                 continue

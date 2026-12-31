@@ -480,8 +480,7 @@ def import_seadb_excel(payload, task_id, tasks_status_map, timeout):
     action = payload['action']
     preview_path = IMPORT_ROOT / payload['database_uuid'] / (payload['file_id'] + '.jsonl')
     base_url = '%s/api/v1/%s' % (SEADB_SERVER_URL.rstrip('/'), payload['database_uuid'])
-    state = {'status': 'running', 'inserted_row_count': 0, 'updated_row_count': 0,
-             'database_uuid': payload['database_uuid'], 'username': payload['username'], 'action': action}
+    state = {'status': 'running', 'inserted_row_count': 0, 'updated_row_count': 0, 'action': action}
     tasks_status_map[task_id] = dict(state)
     try:
         with requests.Session() as session:
