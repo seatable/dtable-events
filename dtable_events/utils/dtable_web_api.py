@@ -185,6 +185,21 @@ class DTableWebAPI:
         }, headers=headers, timeout=30)
         return parse_response(resp)
 
+    def internal_trigger_seadb_automation_rule(self, rule_id):
+        logger.debug('internal trigger seadb automation rule_id: %s', rule_id)
+        url = '%(server_url)s/api/v2.1/internal/seadb-automation-rules/%(rule_id)s/trigger/?from=dtable_events' % {
+            'server_url': self.inner_dtable_web_service_url,
+            'rule_id': rule_id,
+        }
+        payload = {
+            'exp': int(time.time()) + 60,
+            'is_internal': True,
+        }
+        token = jwt.encode(payload, DTABLE_PRIVATE_KEY, algorithm='HS256')
+        headers = {'Authorization': 'Token ' + token}
+        resp = requests.post(url, headers=headers, timeout=30)
+        return parse_response(resp)
+
     def internal_submit_row_workflow(self, workflow_token, row_id, rule_id=None):
         logger.debug('internal submit row workflow token: %s row_id: %s rule_id: %s', workflow_token, row_id, rule_id)
         url = '%(server_url)s/api/v2.1/workflows/%(workflow_token)s/internal-task-submit/' % {

@@ -7,8 +7,9 @@ from threading import Thread
 from apscheduler.schedulers.blocking import BlockingScheduler
 from sqlalchemy import text
 
-from dtable_events.app.config import ENABLE_OPERATION_LOG_DB, CLEAN_DB_ENABLED, CLEAN_DB_KEEP_DTABLE_SNAPSHOT_DAYS, \
-    CLEAN_DB_KEEP_ACTIVITIES_DAYS, CLEAN_DB_KEEP_OPERATION_LOG_DAYS, CLEAN_DB_KEEP_DELETE_OPERATION_LOG_DAYS, \
+from dtable_events.app.config import ENABLE_OPERATION_LOG_DB, ENABLE_SEADB_DATABASE, CLEAN_DB_ENABLED, \
+    CLEAN_DB_KEEP_DTABLE_SNAPSHOT_DAYS, CLEAN_DB_KEEP_ACTIVITIES_DAYS, CLEAN_DB_KEEP_OPERATION_LOG_DAYS, \
+    CLEAN_DB_KEEP_DELETE_OPERATION_LOG_DAYS, \
     CLEAN_DB_KEEP_DTABLE_DB_OP_LOG_DAYS, CLEAN_DB_KEEP_NOTIFICATIONS_USERNOTIFICATION_DAYS, \
     CLEAN_DB_KEEP_DTABLE_NOTIFICATIONS_DAYS, CLEAN_DB_KEEP_SESSION_LOG_DAYS, CLEAN_DB_KEEP_AUTO_RULES_TASK_LOG_DAYS, \
     CLEAN_DB_KEEP_USER_ACTIVITY_STATISTICS_DAYS, CLEAN_DB_KEEP_DTABLE_APP_PAGES_OPERATION_LOG_DAYS, \
@@ -107,6 +108,8 @@ class CleanDBRecordsTask(Thread):
                 clean_sessions(session, self.retention_config.session_log)
                 clean_django_sessions(session)
                 clean_auto_rules_task_log(session, self.retention_config.auto_rules_task_log)
+                if ENABLE_SEADB_DATABASE:
+                    clean_seadb_auto_rules_task_log(session, self.retention_config.auto_rules_task_log)
                 clean_user_activity_statistics(session, self.retention_config.user_activity_statistics)
                 clean_dtable_app_pages_operation_log(session, self.retention_config.dtable_app_pages_operation_log)
                 clean_email_sending_log(session, self.retention_config.email_sending_log)
@@ -252,6 +255,20 @@ def clean_auto_rules_task_log(session, keep_days: int):
     session.commit()
 
     logging.info('Removed %d entries from "auto_rules_task_log"', result.rowcount)
+
+
+def clean_seadb_auto_rules_task_log(session, keep_days: int):
+    if keep_days <= 0:
+        logging.info('Skipping "seadb_automation_rule_logs" since retention time is set to %d', keep_days)
+        return
+
+    logging.info('Cleaning "seadb_automation_rule_logs" table (older than %d days)', keep_days)
+
+    sql = 'DELETE FROM `seadb_automation_rule_logs` WHERE `trigger_time` < DATE_SUB(UTC_TIMESTAMP(), INTERVAL :days DAY)'
+    result = session.execute(text(sql), {'days': keep_days})
+    session.commit()
+
+    logging.info('Removed %d entries from "seadb_automation_rule_logs"', result.rowcount)
 
 def clean_user_activity_statistics(session, keep_days: int):
     if keep_days <= 0:

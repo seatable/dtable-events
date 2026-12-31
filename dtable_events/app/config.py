@@ -142,6 +142,9 @@ LOG_LEVEL = configs.get('LOG_LEVEL', default='info')
 LOG_DIR = configs.get('LOG_DIR', '/opt/seatable/logs')
 SEATABLE_LOG_TO_STDOUT = configs.get('SEATABLE_LOG_TO_STDOUT', default=False)
 
+# ScaleDB
+ENABLE_SEADB_DATABASE = configs.get('ENABLE_SEADB_DATABASE', default=False)
+
 # IO server
 SEADB_SERVER_URL = configs.get('SEADB_SERVER_URL', default='http://seadb:8888')
 SEADB_VIEW_EXPORT_ROW_LIMIT = configs.get('SEADB_VIEW_EXPORT_ROW_LIMIT', default=ARCHIVE_VIEW_EXPORT_ROW_LIMIT)
